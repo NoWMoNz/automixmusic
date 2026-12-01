@@ -21,11 +21,13 @@ class FakeAudio extends EventTarget {
   constructor() {
     super();
     this.src = ""; this.currentTime = 0; this.duration = NaN; this.paused = true; this.readyState = 0;
+    this.muted = false; this.playLog = [];
   }
   setAttribute() {}
   removeAttribute(k) { if (k === "src") this.src = ""; }
   load() {}
   play() {
+    this.playLog.push({ muted: this.muted, src: this.src });
     if (FakeAudio.playError) { this.paused = true; return Promise.reject(FakeAudio.playError); }
     this.paused = false;
     return Promise.resolve();
@@ -35,6 +37,13 @@ class FakeAudio extends EventTarget {
 }
 globalThis.window = { AudioContext: FakeCtx };
 globalThis.Audio = FakeAudio;
+globalThis.MediaMetadata = class { constructor(m) { Object.assign(this, m); } };
+const fakeSession = {
+  metadata: null, playbackState: "none", position: null, handlers: {},
+  setActionHandler(a, f) { this.handlers[a] = f; },
+  setPositionState(s) { this.position = s; },
+};
+Object.defineProperty(globalThis.navigator, "mediaSession", { value: fakeSession, configurable: true });
 
 const { Player } = await import("../player.js");
 const { Queue } = await import("../queue.js");
@@ -167,6 +176,42 @@ test("media error while the server is up still skips the track", async () => {
   await flush(); await flush();
   assert.ok(ev.some(([t]) => t === "error"));
   assert.equal(p.queue.current().id, "b");
+});
+
+// ---------- lock screen "Now Playing" (iOS) ----------
+test("unlocking the idle deck plays it muted so iOS doesn't show it on the lock screen", async () => {
+  const { p } = await playing(makeApi());
+  const idle = p.idleDeck.audio;
+  assert.ok(idle.playLog.length >= 1, "idle deck was unlocked");
+  assert.ok(idle.playLog.every((x) => x.muted), "every unlock play was muted");
+  assert.equal(idle.muted, false, "unmuted again afterwards");
+  assert.equal(idle.paused, true);
+});
+
+test("lock screen shows the playing track once audio actually starts", async () => {
+  const { p } = await playing(makeApi());
+  fakeSession.metadata = null;
+  fakeSession.playbackState = "none";
+  p.activeDeck.audio.duration = 163;
+  p.activeDeck.audio.fire("playing");
+  assert.equal(fakeSession.metadata?.title, "A");
+  assert.equal(fakeSession.playbackState, "playing");
+  assert.equal(fakeSession.position?.duration, 163);
+});
+
+test("lock screen follows the incoming track after a mix", async () => {
+  const { p } = await mixing(makeApi());
+  fakeSession.metadata = null;
+  p.mix.inc.audio.duration = 190;
+  p.mix.inc.audio.fire("playing");
+  assert.equal(fakeSession.metadata?.title, "B");
+});
+
+test("lock screen next/previous buttons are wired", async () => {
+  await playing(makeApi());
+  for (const a of ["play", "pause", "nexttrack", "previoustrack", "seekto"]) {
+    assert.equal(typeof fakeSession.handlers[a], "function", a);
+  }
 });
 
 // ---------- new api on reconnect (review #3) ----------

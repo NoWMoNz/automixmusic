@@ -124,6 +124,12 @@ export class Player extends EventTarget {
     for (const ev of ["playing", "pause", "waiting"]) {
       audio.addEventListener(ev, () => { if (deck === this.activeDeck) this.#emitState(); });
     }
+    // iOS ignores metadata set before audio starts: re-assert it once this deck really plays.
+    audio.addEventListener("playing", () => {
+      if (deck !== this.activeDeck) return;
+      this.#setMetadata(deck.track);
+      this.#updatePosition();
+    });
     return deck;
   }
 
@@ -150,7 +156,12 @@ export class Player extends EventTarget {
     if (!idle.track && this.queue.peekNext()) this.#load(idle, this.queue.peekNext());
     if (!idle.audio.src) return;
     idle.gain && (idle.gain.gain.value = 0);
-    idle.audio.play().then(() => { if (!this.mix) idle.audio.pause(); }).catch(() => {});
+    // Muted, so iOS doesn't pick this silent deck as the lock screen's "Now Playing".
+    idle.audio.muted = true;
+    idle.audio.play()
+      .then(() => { if (!this.mix && idle === this.idleDeck) idle.audio.pause(); })
+      .catch(() => {})
+      .finally(() => { idle.audio.muted = false; });
   }
 
   #load(deck, track) {
@@ -321,12 +332,15 @@ export class Player extends EventTarget {
   #announce() {
     const t = this.queue.current();
     this.#emit("track", t);
-    if ("mediaSession" in navigator && t) {
-      navigator.mediaSession.metadata = new MediaMetadata({
-        title: t.title, artist: t.channel,
-        artwork: [{ src: t.thumbnail, sizes: "320x180", type: "image/jpeg" }],
-      });
-    }
+    this.#setMetadata(t);
+  }
+
+  #setMetadata(t) {
+    if (!("mediaSession" in navigator) || !t) return;
+    navigator.mediaSession.metadata = new MediaMetadata({
+      title: t.title, artist: t.channel,
+      artwork: [{ src: t.thumbnail, sizes: "320x180", type: "image/jpeg" }],
+    });
   }
 
   #updatePosition() {
