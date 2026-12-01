@@ -29,7 +29,7 @@ class FakeAudio extends EventTarget {
   load() {}
   play() {
     this.playLog.push({ muted: this.muted, src: this.src });
-    if (!this.muted) callOrder.push("audio.play");
+    callOrder.push(this.muted ? "unlock.play" : "audio.play");
     if (FakeAudio.playError) { this.paused = true; return Promise.reject(FakeAudio.playError); }
     this.paused = false;
     return Promise.resolve();
@@ -195,6 +195,20 @@ test("unlocking the idle deck plays it muted so iOS doesn't show it on the lock 
   assert.ok(idle.playLog.every((x) => x.muted), "every unlock play was muted");
   assert.equal(idle.muted, false, "unmuted again afterwards");
   assert.equal(idle.paused, true);
+});
+
+// On device: the idle deck's unlock started playing (6.0s active playing, 7.1s idle playing →
+// pause), so iOS bound the lock screen to the paused idle deck and showed ▶ during playback.
+test("idle deck is unlocked before the active deck starts, never left running", async () => {
+  callOrder.length = 0;
+  const p = new Player({ api: makeApi(), queue: new Queue(TR) });
+  const started = p.play();
+  const idle = p.idleDeck.audio;
+  assert.equal(idle.paused, true, "idle paused synchronously, inside the same tap");
+  await started;
+  const unlock = callOrder.indexOf("unlock.play");
+  assert.ok(unlock >= 0, "idle was unlocked");
+  assert.ok(unlock < callOrder.indexOf("audio.play"), callOrder.join(" → "));
 });
 
 test("lock screen shows the playing track once audio actually starts", async () => {

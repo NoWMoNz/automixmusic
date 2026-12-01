@@ -35,16 +35,16 @@ export class Player extends EventTarget {
     // to whatever started last, and only the element passes lock-screen buttons to our
     // handlers (bound to the context, "pause" just muted it while the song ran on).
     this.ctx?.resume();
+    // Unlock the idle deck BEFORE the active deck starts, so the active deck is the last
+    // thing to start and the lock screen binds to it.
+    this.#unlockIdle();
     const d = this.activeDeck;
     if (!d.track || d.track !== this.queue.current()) {
-      const started = this.#hardStart(); // its audio.play() runs synchronously inside the tap
-      this.#unlockIdle();
-      return started;
+      return this.#hardStart(); // its audio.play() runs synchronously inside the tap
     }
     const track = d.track;
     const p = d.audio.play(); // call synchronously inside the tap (iOS)
     if (this.mix) this.mix.inc.audio.play();
-    this.#unlockIdle();
     try { await p; } catch (e) { this.#playFailed(track, e); }
     this.#prefetch();
   }
@@ -171,12 +171,14 @@ export class Player extends EventTarget {
     if (!idle.track && this.queue.peekNext()) this.#load(idle, this.queue.peekNext());
     if (!idle.audio.src) return;
     idle.gain && (idle.gain.gain.value = 0);
-    // Muted, so iOS doesn't pick this silent deck as the lock screen's "Now Playing".
+    // play() inside the tap lifts iOS's per-element "needs a tap" rule; pausing in the same
+    // instant means it never actually starts, so iOS can't bind the lock screen to it
+    // (when it did start, the lock screen showed ▶ during playback).
     idle.audio.muted = true;
-    idle.audio.play()
-      .then(() => { if (!this.mix && idle === this.idleDeck) idle.audio.pause(); })
-      .catch(() => {})
-      .finally(() => { idle.audio.muted = false; });
+    const started = idle.audio.play();
+    idle.audio.pause();
+    idle.audio.muted = false;
+    Promise.resolve(started).catch(() => {}); // AbortError from the immediate pause is expected
   }
 
   #load(deck, track) {
