@@ -1,14 +1,18 @@
 import hmac
+import logging
 import re
 
 from starlette.applications import Starlette
+from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 
+from . import youtube
 from .config import Config
 
+log = logging.getLogger("automix")
 OPEN_PATHS = {"/api/health"}
 
 
@@ -47,10 +51,25 @@ async def ping(request):
     return JSONResponse({"ok": True})
 
 
+async def playlist(request):
+    url = request.query_params.get("url", "")
+    try:
+        youtube.parse_youtube_url(url)
+    except ValueError:
+        return JSONResponse({"error": "bad_url"}, status_code=400)
+    try:
+        tracks = await run_in_threadpool(youtube.fetch_playlist, url, request.app.state.extractor)
+    except Exception:
+        log.exception("playlist fetch failed: %s", url)
+        return JSONResponse({"error": "youtube_failed"}, status_code=502)
+    return JSONResponse({"tracks": tracks})
+
+
 def create_app(config: Config, *, extractor=None, downloader=None, analyzer=None) -> Starlette:
     routes = [
         Route("/api/health", health),
         Route("/api/ping", ping),
+        Route("/api/playlist", playlist),
     ]
     middleware = [
         Middleware(
@@ -64,4 +83,5 @@ def create_app(config: Config, *, extractor=None, downloader=None, analyzer=None
     ]
     app = Starlette(routes=routes, middleware=middleware)
     app.state.config = config
+    app.state.extractor = extractor
     return app
