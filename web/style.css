@@ -8,7 +8,6 @@
   --now: #ffb547;
   --next: #7fd1c7;
   --radius-sm: 12px;
-  --mix-ms: 8000ms;
   color-scheme: dark;
 }
 
@@ -158,32 +157,8 @@ input[type="range"]:disabled { cursor: default; opacity: .5; }
 .mixlen svg .waves { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .mixinfo { margin: -8px 0 0; text-align: center; color: var(--muted); font-size: .8125rem; }
 .mixinfo output { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
-.mixtype { color: var(--next); }
+.mixtype { color: var(--text); }
 .mixtype:not(:empty)::before { content: "· "; color: var(--muted); }
-
-/* ---------- crossfader: the one memorable thing ---------- */
-.fader {
-  display: grid; grid-template-columns: 1fr 1.4fr 1fr; align-items: center; gap: 10px;
-  font-size: .8125rem; padding: 10px 14px; border-radius: 999px;
-  background: var(--glass); backdrop-filter: blur(20px);
-}
-.fader .side { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.fader .now-side { color: var(--now); }
-.fader .next-side { color: var(--next); text-align: right; }
-.rail {
-  position: relative; height: 6px; border-radius: 999px;
-  background: linear-gradient(90deg, var(--now), var(--next));
-  opacity: .4;
-}
-.fader.mixing .rail { opacity: 1; }
-.knob {
-  position: absolute; top: 50%; left: 0; width: 16px; height: 16px; margin-top: -8px;
-  border-radius: 50%; background: #fff; box-shadow: 0 1px 4px rgba(0, 0, 0, .4);
-}
-.fader.mixing .knob {
-  left: calc(100% - 16px);
-  transition: left var(--mix-ms) linear;
-}
 
 /* ---------- queue ---------- */
 .queue { grid-area: queue; width: 100%; max-width: 420px; margin: 0 auto; }
@@ -223,6 +198,6 @@ input[type="range"]:disabled { cursor: default; opacity: .5; }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .fader.mixing .knob, .cover, .backdrop { transition: none; }
+  .cover, .backdrop { transition: none; }
   .play.is-loading { animation: none; }
 }

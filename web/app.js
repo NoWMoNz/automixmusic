@@ -1,10 +1,10 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=15";
-import { Queue } from "./queue.js?v=15";
-import { Player } from "./player.js?v=15";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=16";
+import { Queue } from "./queue.js?v=16";
+import { Player } from "./player.js?v=16";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=15");
+  const { installDebug } = await import("./debug.js?v=16");
   installDebug(() => player);
 }
 
@@ -110,12 +110,6 @@ function renderNow(track) {
   const art = track ? `url("${track.thumbnail}")` : "";
   $("cover").style.backgroundImage = art;
   $("backdrop").style.backgroundImage = art;
-  if (!$("fader").classList.contains("mixing")) {
-    // During a mix the fader keeps showing "from → to" until the mix ends.
-    const nxt = player?.queue.peekNext();
-    $("faderNow").textContent = track ? track.title : "—";
-    $("faderNext").textContent = nxt ? nxt.title : "จบเพลย์ลิสต์";
-  }
   document.title = track ? `${track.title} — มิกซ์ต่อ` : "มิกซ์ต่อ";
 }
 
@@ -218,17 +212,9 @@ function createPlayer(q) {
     const { type, bars } = e.detail;
     $("mixType").textContent =
       type === "beatmatch" ? `บีตแมตช์ ${bars} ห้อง` : type === "cut" ? "ตัดเพลง" : "";
-    const f = $("fader");
-    f.style.setProperty("--mix-ms", `${Math.round(e.detail.len * 1000)}ms`);
-    f.classList.remove("mixing");
-    void f.offsetWidth; // restart the knob slide
-    f.classList.add("mixing");
-    $("faderNow").textContent = e.detail.from?.title ?? "—";
-    $("faderNext").textContent = e.detail.to?.title ?? "—";
   });
   player.addEventListener("mixend", () => {
     $("mixType").textContent = "";
-    $("fader").classList.remove("mixing");
     renderNow(player.queue.current());
   });
 }
