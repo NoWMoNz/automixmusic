@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>iPhone spike — auto mix ตอนล็อกจอ</title>
+<style>
+  body { font: 16px/1.4 system-ui, sans-serif; margin: 16px; background: #111; color: #eee; }
+  input, button { font: inherit; padding: 10px; width: 100%; box-sizing: border-box; margin: 4px 0; }
+  button { background: #2563eb; color: #fff; border: 0; border-radius: 8px; }
+  #log { font: 13px/1.35 ui-monospace, monospace; white-space: pre-wrap; background: #000; padding: 8px; border-radius: 8px; }
+  .hidden { color: #fbbf24; } .mix { color: #4ade80; } .err { color: #f87171; }
+</style>
+</head>
+<body>
+<h3>ทดสอบ auto mix ตอนล็อกจอ</h3>
+<p>1) กด "เริ่ม" 2) ได้ยินเพลงแล้วล็อกจอ 2 นาที 3) ปลดล็อก แล้วแคปจอ log ส่งมา<br>
+ระบบจะมิกซ์เปลี่ยนเพลงทุก 30 วินาที (เฟด 6 วินาที)</p>
+<input id="url" value="https://www.youtube.com/playlist?list=PLFgquLnL59alCl_2TQvOiD5Vgm1hCaGSI">
+<label><input type="checkbox" id="direct" style="width:auto"> ไม่ผ่าน Web Audio (ทางสำรอง: ตัดเพลงทันที)</label>
+<button id="go">เริ่ม</button>
+<div id="log"></div>
+<script type="module">
+import { equalPowerCurves } from "./mixer.js";
+
+const SEGMENT = 30, FADE = 6;
+const key = new URLSearchParams(location.hash.slice(1)).get("k") || "";
+const logEl = document.getElementById("log");
+const t0 = Date.now();
+function log(msg, cls = "") {
+  const s = ((Date.now() - t0) / 1000).toFixed(1).padStart(6);
+  const vis = document.visibilityState === "hidden" ? " [จอล็อก/ซ่อน]" : "";
+  const line = document.createElement("div");
+  line.className = cls || (vis ? "hidden" : "");
+  line.textContent = `${s}s ${msg}${vis}`;
+  logEl.prepend(line);
+}
+document.addEventListener("visibilitychange", () => log(`visibility=${document.visibilityState}`));
+
+const api = (p) => `/api/${p}${p.includes("?") ? "&" : "?"}key=${encodeURIComponent(key)}`;
+
+document.getElementById("go").onclick = async () => {
+  const direct = document.getElementById("direct").checked;
+  if (navigator.audioSession) { navigator.audioSession.type = "playback"; log("audioSession=playback"); }
+  else log("ไม่มี navigator.audioSession");
+
+  const ctx = direct ? null : new AudioContext();
+  if (ctx) { ctx.onstatechange = () => log(`AudioContext ${ctx.state}`); }
+
+  const decks = [0, 1].map((i) => {
+    const audio = new Audio();
+    audio.crossOrigin = "anonymous";
+    audio.preload = "auto";
+    audio.addEventListener("error", () => log(`deck${i} error ${audio.error?.code}`, "err"));
+    audio.addEventListener("pause", () => log(`deck${i} pause`));
+    audio.addEventListener("playing", () => log(`deck${i} playing`));
+    let gain = null;
+    if (ctx) {
+      gain = ctx.createGain();
+      ctx.createMediaElementSource(audio).connect(gain).connect(ctx.destination);
+    }
+    return { audio, gain };
+  });
+
+  const res = await fetch(api(`playlist?url=${encodeURIComponent(document.getElementById("url").value)}`));
+  if (!res.ok) { log(`playlist ${res.status}`, "err"); return; }
+  const tracks = (await res.json()).tracks;
+  log(`ได้ ${tracks.length} เพลง`);
+
+  let idx = 0, active = 0, mixing = false;
+  const src = (i) => api(`track/${tracks[i % tracks.length].id}`);
+
+  // Unlock both elements inside the tap gesture.
+  decks[0].audio.src = src(0);
+  decks[1].audio.src = src(1);
+  if (ctx) { await ctx.resume(); decks[0].gain.gain.value = 1; decks[1].gain.gain.value = 0; }
+  await decks[0].audio.play();
+  try { await decks[1].audio.play(); decks[1].audio.pause(); } catch (e) { log(`unlock deck1: ${e}`, "err"); }
+
+  function meta(i) {
+    if (!("mediaSession" in navigator)) return;
+    const t = tracks[i % tracks.length];
+    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.channel, artwork: [{ src: t.thumbnail, sizes: "320x180" }] });
+  }
+  meta(0);
+  log(`เล่น: ${tracks[0].title}`);
+
+  let segStart = 0;
+  const tick = () => {
+    const cur = decks[active];
+    if (mixing || cur.audio.currentTime - segStart < SEGMENT) return;
+    mixing = true;
+    idx++;
+    const nxt = decks[1 - active];
+    if (nxt.audio.src !== new URL(src(idx), location.href).href) nxt.audio.src = src(idx);
+    nxt.audio.currentTime = 0;
+    nxt.audio.play().then(() => {
+      if (ctx) {
+        const now = ctx.currentTime;
+        const { fadeOut, fadeIn } = equalPowerCurves(64);
+        cur.gain.gain.cancelScheduledValues(now);
+        nxt.gain.gain.cancelScheduledValues(now);
+        cur.gain.gain.setValueCurveAtTime(fadeOut, now, FADE);
+        nxt.gain.gain.setValueCurveAtTime(fadeIn, now, FADE);
+        log(`MIX → ${tracks[idx % tracks.length].title}`, "mix");
+        setTimeout(() => finish(cur, nxt), FADE * 1000 + 100);
+      } else {
+        log(`CUT → ${tracks[idx % tracks.length].title}`, "mix");
+        finish(cur, nxt);
+      }
+    }).catch((e) => { log(`play next ล้มเหลว: ${e}`, "err"); mixing = false; });
+  };
+  function finish(cur, nxt) {
+    cur.audio.pause();
+    active = 1 - active;
+    segStart = nxt.audio.currentTime;
+    meta(idx);
+    // Preload the following track on the now-idle deck.
+    cur.audio.src = src(idx + 1);
+    cur.audio.load();
+    mixing = false;
+  }
+  decks.forEach((d) => d.audio.addEventListener("timeupdate", tick));
+};
+</script>
+</body>
+</html>

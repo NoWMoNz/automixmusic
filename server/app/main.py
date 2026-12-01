@@ -7,7 +7,8 @@ from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import FileResponse, JSONResponse
-from starlette.routing import Route
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 
 from . import analyze, youtube
 from .cache import TrackCache
@@ -93,7 +94,7 @@ async def track_info(request):
     return JSONResponse(info)
 
 
-def create_app(config: Config, *, extractor=None, downloader=None, analyzer=None) -> Starlette:
+def create_app(config: Config, *, extractor=None, downloader=None, analyzer=None, web_dir=None) -> Starlette:
     routes = [
         Route("/api/health", health),
         Route("/api/ping", ping),
@@ -101,6 +102,9 @@ def create_app(config: Config, *, extractor=None, downloader=None, analyzer=None
         Route("/api/track/{video_id}", track),
         Route("/api/track/{video_id}/info", track_info),
     ]
+    if web_dir is not None:
+        # Dev/testing only: serve the static web app from the same origin.
+        routes.append(Mount("/web", StaticFiles(directory=web_dir, html=True)))
     middleware = [
         Middleware(
             CORSMiddleware,
