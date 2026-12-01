@@ -48,6 +48,7 @@ export async function checkHealth(baseUrl, fetchFn = fetch) {
 export function createApi(baseUrl, key, fetchFn = (...a) => fetch(...a)) {
   const k = encodeURIComponent(key);
   const infoCache = new Map();
+  const blobCache = new Map();
   async function getJson(path) {
     let res;
     try {
@@ -72,6 +73,31 @@ export function createApi(baseUrl, key, fetchFn = (...a) => fetch(...a)) {
     },
     trackUrl(id) {
       return `${baseUrl}/api/track/${id}?key=${k}`;
+    },
+    /**
+     * A URL to play the track from memory: the whole file is downloaded once into a blob, so
+     * seeking (prev, lock-screen scrub, mix start) is instant instead of a 0.25–1.3 s
+     * round trip through the tunnel. Falls back to streaming if the download fails.
+     */
+    audioUrl(id) {
+      if (!blobCache.has(id)) {
+        const url = this.trackUrl(id);
+        const p = fetchFn(url)
+          .then((res) => { if (!res.ok) throw new Error(`http_${res.status}`); return res.blob(); })
+          .then((blob) => URL.createObjectURL(blob))
+          .catch(() => { blobCache.delete(id); return url; });
+        blobCache.set(id, p);
+      }
+      return blobCache.get(id);
+    },
+    /** Free in-memory tracks except the given ids. */
+    release(keepIds) {
+      const keep = new Set(keepIds);
+      for (const [id, p] of blobCache) {
+        if (keep.has(id)) continue;
+        blobCache.delete(id);
+        p.then((u) => { if (u.startsWith("blob:")) URL.revokeObjectURL(u); });
+      }
     },
     info(id) {
       // One request per track: the server downloads + analyses on first ask, so

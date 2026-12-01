@@ -105,6 +105,42 @@ test("createApi.info retries after a failure", async () => {
   assert.equal(calls, 2);
 });
 
+// Seeking a streamed track re-fetches through the tunnel (0.25–1.3 s measured), so the
+// player plays whole tracks held in memory (blob URLs): seeks/prev/mix starts are instant.
+function blobFetch(counter, { fail = false } = {}) {
+  return async (url) => {
+    counter.n++;
+    if (fail) throw new TypeError("net");
+    return { ok: true, status: 200, blob: async () => new Blob(["audio-bytes"], { type: "audio/mp4" }) };
+  };
+}
+
+test("createApi.audioUrl downloads the whole track once and returns a local blob URL", async () => {
+  const c = { n: 0 };
+  const api = createApi(SERVER, "k", blobFetch(c));
+  const [a, b] = await Promise.all([api.audioUrl("x"), api.audioUrl("x")]);
+  assert.match(a, /^blob:/);
+  assert.equal(a, b);
+  assert.equal(c.n, 1);
+});
+
+test("createApi.audioUrl falls back to streaming when the download fails", async () => {
+  const api = createApi(SERVER, "k", blobFetch({ n: 0 }, { fail: true }));
+  assert.equal(await api.audioUrl("x"), `${SERVER}/api/track/x?key=k`);
+});
+
+test("createApi.release keeps only the listed tracks in memory", async () => {
+  const c = { n: 0 };
+  const api = createApi(SERVER, "k", blobFetch(c));
+  await api.audioUrl("a");
+  await api.audioUrl("b");
+  api.release(["b"]);      // a is freed, b kept
+  await api.audioUrl("b"); // still cached
+  assert.equal(c.n, 2);
+  await api.audioUrl("a"); // downloaded again
+  assert.equal(c.n, 3);
+});
+
 test("createApi.playlist throws with server error code", async () => {
   const f = async () => ({ ok: false, status: 400, json: async () => ({ error: "bad_url" }) });
   await assert.rejects(createApi(SERVER, "k", f).playlist("x"), /bad_url/);

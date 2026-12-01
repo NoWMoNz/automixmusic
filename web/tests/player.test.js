@@ -69,6 +69,19 @@ function makeApi(infos = {}, { healthy = true, prefix = "u" } = {}) {
       return cache.get(id);
     },
     health: () => (healthy ? Promise.resolve() : Promise.reject(new Error("down"))),
+    // in-memory audio, like api.js: audioUrl downloads once, readyAudioUrl answers synchronously
+    mem: new Map(), ready: new Map(), released: [], blockAudio: false,
+    audioUrl(id) {
+      if (!this.mem.has(id)) {
+        this.mem.set(id, new Promise((res) => {
+          const done = () => { const u = `mem:${prefix}/${id}`; this.ready.set(id, u); res(u); };
+          if (this.blockAudio) this.unblock = done; else Promise.resolve().then(done);
+        }));
+      }
+      return this.mem.get(id);
+    },
+    readyAudioUrl(id) { return this.ready.get(id) ?? null; },
+    release(keep) { this.released.push([...keep]); },
   };
 }
 
@@ -331,6 +344,68 @@ test("lock screen next/previous buttons are wired", async () => {
   for (const a of ["play", "pause", "nexttrack", "previoustrack", "seekto"]) {
     assert.equal(typeof fakeSession.handlers[a], "function", a);
   }
+});
+
+// ---------- play from memory: instant seeks (prev / scrub / mix start) ----------
+test("a track already in memory is played from memory", async () => {
+  const api = makeApi();
+  const p = new Player({ api, queue: new Queue(TR) }); // warms a and b into memory
+  await flush();
+  await p.play();
+  assert.equal(p.activeDeck.audio.src, "mem:u/a");
+});
+
+test("the preloaded next track is played from memory", async () => {
+  const { p } = await playing(makeApi());
+  await flush();
+  assert.equal(p.idleDeck.audio.src, "mem:u/b");
+});
+
+test("while the next track downloads, the idle deck is left running untouched", async () => {
+  const api = makeApi();
+  const { p } = await playing(api);
+  await flush();
+  const idle = p.idleDeck;
+  assert.equal(idle.audio.paused, false);
+  api.blockAudio = true;
+  FakeAudio.stateLog.length = 0;
+  const srcBefore = idle.audio.src;
+  p.jump(2); // a → c: idle must switch from b to d, which isn't in memory yet
+  await flush();
+  assert.equal(p.idleDeck.audio.src, srcBefore, "old track keeps playing silently until d is ready");
+  assert.ok(!FakeAudio.stateLog.some(([op, el]) => op === "pause" && el === p.idleDeck.audio), "idle not paused while waiting");
+  api.unblock();
+  await flush();
+  assert.equal(p.idleDeck.audio.src, "mem:u/d");
+  assert.equal(p.idleDeck.audio.paused, false, "back in standby with the new track");
+});
+
+test("no mix starts while the next track is still downloading", async () => {
+  const api = makeApi();
+  const { p } = await playing(api);
+  await flush();
+  api.blockAudio = true;
+  p.jump(2); // idle now needs d, which nothing has downloaded yet (c already was, as "after next")
+  await flush();
+  assert.equal(p.idleDeck.pending, true, "setup: d still downloading");
+  const out = p.activeDeck;
+  out.audio.duration = 200;
+  out.audio.currentTime = 199;
+  p.idleDeck.audio.readyState = 4;
+  out.audio.fire("timeupdate");
+  assert.equal(p.mix, null, "waits for the download instead of mixing in stale audio");
+  api.unblock();
+});
+
+test("memory is released for tracks no longer near the playhead", async () => {
+  const api = makeApi();
+  const { p } = await mixing(api);
+  p.mix.inc.audio.currentTime = p.mix.inStart + p.mix.len + 0.1;
+  p.mix.inc.audio.fire("timeupdate");
+  await flush();
+  const keep = api.released.at(-1);
+  assert.ok(keep.includes("b") && keep.includes("c"), JSON.stringify(keep));
+  assert.ok(!keep.includes("a"), "the finished track is released");
 });
 
 // ---------- start faster: warm the first tracks as soon as a playlist is set ----------

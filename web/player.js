@@ -55,7 +55,8 @@ export class Player extends EventTarget {
 
   async next(fadeSec = MANUAL_FADE) {
     if (!this.queue.peekNext()) return;
-    if (this.playing && !this.mix && this.idleDeck.track === this.queue.peekNext() && !this.idleDeck.failed) {
+    const idle = this.idleDeck;
+    if (this.playing && !this.mix && idle.track === this.queue.peekNext() && !idle.failed && !idle.pending) {
       this.#startMix(fadeSec);
     } else {
       if (this.mix) this.#finishMix();
@@ -107,7 +108,9 @@ export class Player extends EventTarget {
   /** Ask the server to fetch the first tracks now, so pressing play doesn't wait for YouTube. */
   #warm() {
     for (const t of [this.queue.current(), this.queue.peekNext()]) {
-      if (t) this.api.info(t.id).catch(() => {});
+      if (!t) continue;
+      this.api.info(t.id).catch(() => {});
+      this.api.audioUrl?.(t.id);
     }
   }
 
@@ -170,25 +173,61 @@ export class Player extends EventTarget {
   #startIdle() {
     const idle = this.idleDeck;
     if (!idle.track && this.queue.peekNext()) this.#load(idle, this.queue.peekNext());
+    // Still downloading: play() inside the tap anyway — it has no source so nothing starts,
+    // but iOS then lets this element play later without a tap.
+    if (!idle.audio.src) idle.audio.play().catch(() => {});
     this.#standby(idle);
   }
 
   #standby(deck) {
-    if (!deck.audio.src || !deck.track || deck.failed || !this.ctx) return;
+    if (!deck.audio.src || !deck.track || deck.failed || deck.pending || !this.ctx) return;
     deck.audio.loop = true;
     this.#setGain(deck, 0);
     if (deck.shelf) deck.shelf.gain.value = 0;
     if (deck.audio.paused) deck.audio.play().catch((e) => this.#playFailed(deck.track, e));
   }
 
-  #load(deck, track) {
+  /**
+   * Load a track into a deck. Tracks play from memory (whole file downloaded once) so seeking is
+   * instant; a seek on a streamed track re-fetched through the tunnel (0.25–1.3 s measured).
+   * `stream`: start now even if the track isn't in memory yet (a hard start the user waits on).
+   * Otherwise, while it downloads, the element is left untouched — still running its old audio
+   * silently — because pausing/emptying it would flip the iOS lock screen to ▶.
+   */
+  #load(deck, track, { stream = false } = {}) {
     deck.track = track;
     deck.info = null;
     deck.failed = false;
-    deck.audio.loop = false;
-    if (!track) { deck.audio.removeAttribute("src"); deck.audio.load(); return; }
-    deck.audio.src = this.api.trackUrl(track.id);
-    deck.audio.load();
+    deck.pending = false;
+    if (!track) {
+      deck.srcTrack = null;
+      deck.audio.loop = false;
+      deck.audio.removeAttribute("src");
+      deck.audio.load();
+      return;
+    }
+    const setSrc = (url) => {
+      deck.srcTrack = track;
+      deck.audio.loop = false;
+      deck.audio.src = url;
+      deck.audio.load();
+    };
+    const ready = this.api.readyAudioUrl?.(track.id);
+    if (ready) {
+      setSrc(ready);
+    } else if (stream || !this.api.audioUrl) {
+      setSrc(this.api.trackUrl(track.id));
+      this.api.audioUrl?.(track.id); // keep it in memory for next time
+    } else {
+      deck.pending = true;
+      this.api.audioUrl(track.id).then((url) => {
+        if (deck.track !== track) return;
+        deck.pending = false;
+        setSrc(url);
+        if (this.playing && deck !== this.activeDeck) this.#standby(deck);
+        this.#releaseUnused();
+      });
+    }
     const apply = (info) => {
       if (deck.track !== track) return;
       deck.info = normalizeInfo(info, deck.audio.duration || 0);
@@ -219,6 +258,17 @@ export class Player extends EventTarget {
     const idle = this.idleDeck;
     if (force || idle.track !== nxt || idle.failed) this.#load(idle, nxt);
     if (this.playing) this.#standby(idle);
+    const after = this.queue.tracks[this.queue.index + 2];
+    if (after) this.api.audioUrl?.(after.id); // download the one after next in the background
+    this.#releaseUnused();
+  }
+
+  /** Free in-memory tracks that neither deck holds and that aren't coming up next. */
+  #releaseUnused() {
+    if (!this.api.release) return;
+    const after = this.queue.tracks[this.queue.index + 2];
+    const keep = [...this.decks.flatMap((d) => [d.track, d.srcTrack]), this.queue.peekNext(), after];
+    this.api.release([...new Set(keep.filter(Boolean).map((t) => t.id))]);
   }
 
   #setGain(deck, value) {
@@ -232,7 +282,7 @@ export class Player extends EventTarget {
     this.#ensureContext();
     const d = this.activeDeck;
     d.audio.pause(); // the idle deck keeps its standby; #prefetch below reloads it if needed
-    this.#load(d, this.queue.current());
+    this.#load(d, this.queue.current(), { stream: true });
     this.#setGain(d, 1);
     if (d.shelf) d.shelf.gain.value = 0;
     this.#setGain(this.idleDeck, 0);
@@ -296,6 +346,7 @@ export class Player extends EventTarget {
       return;
     }
     if (idle.track !== this.queue.peekNext()) { this.#prefetch(); return; }
+    if (idle.pending) return; // still downloading; its element still holds the previous track
     if (idle.audio.readyState < 2) return; // not buffered yet; try again on next timeupdate
     this.#startMix(this.fadeSec);
   }
@@ -338,6 +389,7 @@ export class Player extends EventTarget {
     this.mix = null;
     // The old deck is NOT paused (that stuttered and stole the lock screen); it is silenced
     // and goes straight back to standby with the next track via #prefetch.
+    m.out.audio.loop = true; // keeps running silently even if the next track is still downloading
     if (this.ctx) {
       const now = this.ctx.currentTime;
       m.out.gain.gain.cancelScheduledValues(now);
