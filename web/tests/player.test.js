@@ -207,6 +207,15 @@ test("lock screen follows the incoming track after a mix", async () => {
   assert.equal(fakeSession.metadata?.title, "B");
 });
 
+test("lock screen buttons are (re)registered once audio actually starts", async () => {
+  const { p } = await playing(makeApi());
+  fakeSession.handlers = {};
+  p.activeDeck.audio.fire("playing");
+  for (const a of ["play", "pause", "nexttrack", "previoustrack", "seekto"]) {
+    assert.equal(typeof fakeSession.handlers[a], "function", a);
+  }
+});
+
 test("lock screen next/previous buttons are wired", async () => {
   await playing(makeApi());
   for (const a of ["play", "pause", "nexttrack", "previoustrack", "seekto"]) {

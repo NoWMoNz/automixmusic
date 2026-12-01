@@ -10,6 +10,16 @@ if (-not (Test-Path 'config.json')) {
     exit 1
 }
 
+# Only one copy may run: two copies fight over the gist and friends get a dead link.
+$port = (Get-Content 'config.json' -Raw -Encoding UTF8 | ConvertFrom-Json).port
+if (-not $port) { $port = 8787 }
+if (Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue) {
+    Write-Host "เซิร์ฟเวอร์เปิดอยู่แล้ว (พอร์ต $port) — ใช้หน้าต่างเดิม ไม่ต้องเปิดซ้ำ" -ForegroundColor Yellow
+    Write-Host 'ถ้าจะรีสตาร์ต: ปิดหน้าต่าง start.bat เดิมทั้งหมดก่อน แล้วเปิดใหม่ครั้งเดียว'
+    Read-Host 'กด Enter เพื่อปิด'
+    exit 1
+}
+
 function Invoke-Quietly([scriptblock]$Block) {
     # PS 5.1 + 'Stop' turns any native stderr line into a terminating error;
     # an update warning or no internet must never stop the server from starting.

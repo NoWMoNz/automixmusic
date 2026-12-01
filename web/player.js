@@ -124,9 +124,11 @@ export class Player extends EventTarget {
     for (const ev of ["playing", "pause", "waiting"]) {
       audio.addEventListener(ev, () => { if (deck === this.activeDeck) this.#emitState(); });
     }
-    // iOS ignores metadata set before audio starts: re-assert it once this deck really plays.
+    // iOS binds the lock screen when audio starts and ignores metadata and button handlers
+    // registered before that (verified on device): re-register them once this deck really plays.
     audio.addEventListener("playing", () => {
       if (deck !== this.activeDeck) return;
+      this.#setupMediaSession();
       this.#setMetadata(deck.track);
       this.#updatePosition();
     });
