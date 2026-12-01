@@ -141,6 +141,24 @@ test("createApi.release keeps only the listed tracks in memory", async () => {
   assert.equal(c.n, 3);
 });
 
+test("createApi.dj fetches beat analysis once, and resolves null on failure without caching it", async () => {
+  let calls = 0;
+  let fail = true;
+  const f = async (url) => {
+    calls++;
+    assert.match(url, /\/api\/track\/x\/dj\?key=k$/);
+    if (fail) return { ok: false, status: 502, json: async () => ({ error: "download_failed" }) };
+    return { ok: true, status: 200, json: async () => ({ bpm: 124 }) };
+  };
+  const api = createApi(SERVER, "k", f);
+  assert.equal(await api.dj("x"), null);
+  fail = false;
+  const [a, b] = await Promise.all([api.dj("x"), api.dj("x")]);
+  assert.deepEqual(a, { bpm: 124 });
+  assert.equal(a, b);
+  assert.equal(calls, 2);
+});
+
 test("createApi.playlist throws with server error code", async () => {
   const f = async () => ({ ok: false, status: 400, json: async () => ({ error: "bad_url" }) });
   await assert.rejects(createApi(SERVER, "k", f).playlist("x"), /bad_url/);

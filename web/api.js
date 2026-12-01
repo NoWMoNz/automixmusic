@@ -49,6 +49,7 @@ export function createApi(baseUrl, key, fetchFn = (...a) => fetch(...a)) {
   const k = encodeURIComponent(key);
   const infoCache = new Map();
   const blobCache = new Map();
+  const djCache = new Map();
   async function getJson(path) {
     let res;
     try {
@@ -89,6 +90,14 @@ export function createApi(baseUrl, key, fetchFn = (...a) => fetch(...a)) {
         blobCache.set(id, p);
       }
       return blobCache.get(id);
+    },
+    /** Beat grid / tempo / key for DJ mixing, or null (analysis is optional; failures retry later). */
+    dj(id) {
+      if (!djCache.has(id)) {
+        const p = getJson(`/api/track/${id}/dj`).catch(() => { djCache.delete(id); return null; });
+        djCache.set(id, p);
+      }
+      return djCache.get(id);
     },
     /** Free in-memory tracks except the given ids. */
     release(keepIds) {

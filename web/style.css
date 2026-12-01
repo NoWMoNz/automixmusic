@@ -125,6 +125,8 @@ button:disabled { cursor: default; opacity: .45; }
 
 .mixlen { display: grid; gap: 4px; color: var(--muted); font-size: .9375rem; }
 .mixlen output { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.mixtype { color: var(--next); }
+.mixtype:not(:empty)::before { content: "· "; color: var(--muted); }
 
 input[type="range"] { accent-color: var(--now); height: 28px; }
 

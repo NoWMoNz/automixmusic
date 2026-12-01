@@ -3,16 +3,18 @@ import assert from "node:assert/strict";
 
 // ---------- fakes for Audio / Web Audio ----------
 class FakeParam {
-  constructor(v) { this.value = v; }
-  setValueAtTime(v) { this.value = v; }
-  setValueCurveAtTime(c) { this.value = c[c.length - 1]; }
-  linearRampToValueAtTime(v) { this.value = v; }
-  cancelScheduledValues() {}
+  constructor(v) { this.value = v; this.events = []; }
+  setValueAtTime(v, t) { this.value = v; this.events.push(["set", v, t]); }
+  setValueCurveAtTime(c, t, d) { this.value = c[c.length - 1]; this.events.push(["curve", c[0], c[c.length - 1], t, d]); }
+  linearRampToValueAtTime(v, t) { this.value = v; this.events.push(["ramp", v, t]); }
+  exponentialRampToValueAtTime(v, t) { this.value = v; this.events.push(["xramp", v, t]); }
+  cancelScheduledValues() { this.events.push(["cancel"]); }
 }
 class FakeCtx {
   constructor() { this.currentTime = 0; this.destination = {}; this.state = "running"; }
   createGain() { return { gain: new FakeParam(1), connect: (n) => n }; }
-  createBiquadFilter() { return { type: "", frequency: new FakeParam(0), gain: new FakeParam(0), connect: (n) => n }; }
+  createBiquadFilter() { return { type: "", frequency: new FakeParam(0), gain: new FakeParam(0), Q: new FakeParam(1), connect: (n) => n }; }
+  createDelay() { return { delayTime: new FakeParam(0), connect: (n) => n }; }
   createMediaElementSource() { return { connect: (n) => n }; }
   resume() { callOrder.push("ctx.resume"); return Promise.resolve(); }
 }
@@ -55,11 +57,12 @@ const { Queue } = await import("../queue.js");
 const flush = () => new Promise((r) => setImmediate(r));
 const TR = ["a", "b", "c", "d"].map((id) => ({ id, title: id.toUpperCase(), channel: "", thumbnail: "" }));
 
-function makeApi(infos = {}, { healthy = true, prefix = "u" } = {}) {
+function makeApi(infos = {}, { healthy = true, prefix = "u", djs = {} } = {}) {
   const calls = []; // one entry per server request (info is cached per track, like api.js)
   const cache = new Map();
   return {
     calls,
+    dj: (id) => Promise.resolve(djs[id] ?? null),
     trackUrl: (id) => `${prefix}/${id}`,
     info: (id) => {
       if (!cache.has(id)) {
@@ -104,7 +107,7 @@ async function mixing(api, fadeSec = 8) {
   const { p, ev } = await playing(api, fadeSec);
   const out = p.activeDeck;
   out.audio.duration = 200;
-  out.audio.currentTime = 200 - fadeSec + 0.5; // just past the mix point
+  out.audio.currentTime = 199.97; // past any planned mix point (plans end by 200 s)
   p.idleDeck.audio.readyState = 4;
   out.audio.fire("timeupdate");
   assert.ok(p.mix, "mix should have started");
@@ -406,6 +409,100 @@ test("memory is released for tracks no longer near the playhead", async () => {
   const keep = api.released.at(-1);
   assert.ok(keep.includes("b") && keep.includes("c"), JSON.stringify(keep));
   assert.ok(!keep.includes("a"), "the finished track is released");
+});
+
+// ---------- DJ transitions ----------
+const beatGrid = (bpm, first, n, downbeat, camelot) =>
+  ({ bpm, beats: Array.from({ length: n }, (_, i) => +(first + i * 60 / bpm).toFixed(4)), downbeat, camelot });
+const DJ = {
+  a: beatGrid(128, 1.0, 420, 0, "8A"), // outgoing, 200 s audible
+  b: beatGrid(124, 0.5, 400, 0, "9A"), // incoming: tempo within 8%, compatible key
+};
+const DJ_INFO = { a: { loudness: -14, start: 0, end: 200, duration: 202 }, b: { loudness: -14, start: 0, end: 190, duration: 190 } };
+
+async function djPlaying(djs = DJ) {
+  const api = makeApi(DJ_INFO, { djs });
+  const { p, ev } = await playing(api, 12); // 12 s setting allows up to 36 s → a 16-bar blend
+  await flush();
+  const out = p.activeDeck;
+  out.audio.duration = 202;
+  p.idleDeck.audio.readyState = 4;
+  return { p, ev, out, api };
+}
+
+/** Let the player plan the transition, then put the outgoing track just past the planned start. */
+function toMixPoint(p, out) {
+  out.audio.currentTime = 100;
+  out.audio.fire("timeupdate");
+  assert.ok(p.plan, "plan ready");
+  out.audio.currentTime = p.plan.outStart + 0.1;
+  out.audio.fire("timeupdate");
+}
+
+test("beatmatched mix starts on the planned phrase, time-stretched and beat-aligned", async () => {
+  const { p, out, ev } = await djPlaying();
+  const bar = 240 / 128;
+  // planned start: latest 4-bar phrase with 16 bars (30 s) left before 200 s
+  out.audio.currentTime = 160;
+  out.audio.fire("timeupdate");
+  assert.equal(p.mix, null, "not before the planned phrase");
+  out.audio.currentTime = 200 - 16 * bar; // past the phrase boundary
+  out.audio.fire("timeupdate");
+  assert.ok(p.mix, "mix started");
+  const mixEv = ev.find(([t]) => t === "mix")[1];
+  assert.equal(mixEv.type, "beatmatch");
+  const inc = p.mix.inc.audio;
+  assert.ok(Math.abs(inc.playbackRate - 128 / 124) < 1e-9, `rate ${inc.playbackRate}`);
+  assert.equal(inc.preservesPitch, true);
+  const late = out.audio.currentTime - p.mix.outStart;
+  assert.ok(Math.abs(inc.currentTime - (0.5 + late * (128 / 124))) < 1e-6, "incoming aligned to the beat");
+});
+
+test("beatmatch swaps the bass halfway through", async () => {
+  const { p, out } = await djPlaying();
+  toMixPoint(p, out);
+  const { inc, len } = p.mix;
+  const outDeck = p.mix.out;
+  const swapRamps = (d) => d.low.gain.events.filter(([k]) => k === "ramp");
+  assert.ok(swapRamps(inc).some(([, v]) => v === 0), "incoming bass restored");
+  assert.ok(swapRamps(outDeck).some(([, v]) => v <= -20), "outgoing bass cut");
+  const incCut = inc.low.gain.events.find(([k, v]) => k === "set" && v <= -20);
+  assert.ok(incCut, "incoming starts with its bass cut");
+  const restoreAt = swapRamps(inc).find(([, v]) => v === 0)[2];
+  assert.ok(restoreAt > len * 0.4 && restoreAt < len * 0.7, `swap at ${restoreAt} of ${len}`);
+});
+
+test("beatmatch keeps the incoming deck locked to the beat", async () => {
+  const { p, out } = await djPlaying();
+  toMixPoint(p, out);
+  const inc = p.mix.inc.audio;
+  out.audio.currentTime += 4;
+  inc.currentTime = p.mix.inStart + (out.audio.currentTime - p.mix.outStart) * p.mix.rate + 0.1; // 100 ms ahead
+  inc.fire("timeupdate");
+  assert.ok(inc.playbackRate < p.mix.rate, "slowed down to fall back into phase");
+});
+
+test("tempos too far apart → echo out", async () => {
+  const djs = { a: DJ.a, b: beatGrid(95, 0.5, 300, 0, "8A") };
+  const { p, out, ev } = await djPlaying(djs);
+  out.audio.currentTime = 199;
+  out.audio.fire("timeupdate");
+  assert.equal(ev.find(([t]) => t === "mix")[1].type, "echo");
+  const sendEvents = p.mix.out.send.gain.events;
+  assert.ok(sendEvents.some(([k, v]) => k === "set" && v >= 0.5), "outgoing fed into the echo");
+  assert.ok(Math.abs(p.mix.out.delay.delayTime.value - 0.75 * 60 / 128) < 1e-9);
+  assert.equal(p.mix.inc.audio.playbackRate, 1);
+});
+
+test("after a beatmatched mix the tempo glides back to normal", async () => {
+  const { p, out } = await djPlaying();
+  toMixPoint(p, out);
+  const inc = p.mix.inc;
+  inc.audio.currentTime = p.mix.inStart + p.mix.len * p.mix.rate + 0.1;
+  inc.audio.fire("timeupdate"); // mix ends
+  assert.equal(p.mix, null);
+  for (let i = 0; i < 400; i++) { inc.audio.currentTime += 0.25; inc.audio.fire("timeupdate"); }
+  assert.equal(inc.audio.playbackRate, 1);
 });
 
 // ---------- start faster: warm the first tracks as soon as a playlist is set ----------

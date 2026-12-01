@@ -1,10 +1,10 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=12";
-import { Queue } from "./queue.js?v=12";
-import { Player } from "./player.js?v=12";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=13";
+import { Queue } from "./queue.js?v=13";
+import { Player } from "./player.js?v=13";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=12");
+  const { installDebug } = await import("./debug.js?v=13");
   installDebug(() => player);
 }
 
@@ -91,9 +91,16 @@ async function reconnect() {
 }
 
 // ---------- rendering ----------
+const djByTrack = new WeakMap(); // track → analysis, shown under the title
+
+function channelLine(track) {
+  const dj = djByTrack.get(track);
+  return [track.channel, dj?.bpm && `${Math.round(dj.bpm)} BPM`, dj?.camelot].filter(Boolean).join(" · ");
+}
+
 function renderNow(track) {
   $("title").textContent = track ? track.title : "ยังไม่มีเพลง";
-  $("channel").textContent = track ? track.channel : "วางลิงก์ด้านบนแล้วกดโหลด";
+  $("channel").textContent = track ? channelLine(track) : "วางลิงก์ด้านบนแล้วกดโหลด";
   $("cover").style.backgroundImage = track ? `url("${track.thumbnail}")` : "";
   if (!$("fader").classList.contains("mixing")) {
     // During a mix the fader keeps showing "from → to" until the mix ends.
@@ -191,7 +198,16 @@ function createPlayer(q) {
     toast(`ข้ามเพลงที่เล่นไม่ได้: ${e.detail.track?.title ?? ""}`);
     renderQueue();
   });
+  player.addEventListener("dj", (e) => {
+    const { track, dj } = e.detail;
+    if (!dj?.bpm) return;
+    djByTrack.set(track, dj);
+    if (track === player.queue.current()) $("channel").textContent = channelLine(track);
+  });
   player.addEventListener("mix", (e) => {
+    const { type, bars } = e.detail;
+    $("mixType").textContent =
+      type === "beatmatch" ? `บีตแมตช์ ${bars} ห้อง` : type === "echo" ? "Echo out" : type === "cut" ? "ตัดเพลง" : "";
     const f = $("fader");
     f.style.setProperty("--mix-ms", `${Math.round(e.detail.len * 1000)}ms`);
     f.classList.remove("mixing");
@@ -201,6 +217,7 @@ function createPlayer(q) {
     $("faderNext").textContent = e.detail.to?.title ?? "—";
   });
   player.addEventListener("mixend", () => {
+    $("mixType").textContent = "";
     $("fader").classList.remove("mixing");
     renderNow(player.queue.current());
   });

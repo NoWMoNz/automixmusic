@@ -1,12 +1,19 @@
-// Two-deck player: <audio> → MediaElementSource → low-shelf → gain → speakers.
-// Crossfades are scheduled on the audio thread (AudioParam automation) and
-// driven by media events, which keep firing while the phone is locked.
+// Two-deck DJ player. Per deck:
+//   <audio> → MediaElementSource → EQ low/mid/high → high-pass → gain → speakers
+//                                                    high-pass → echo send → delay ⟲ → speakers
+// Transitions (see planTransition) are scheduled on the audio thread (AudioParam automation)
+// and driven by media events, which keep firing while the phone is locked.
 
-import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo } from "./mixer.js";
+import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo, planTransition } from "./mixer.js";
 
-const SHELF_HZ = 200;
-const SHELF_CUT_DB = -12;
 const MANUAL_FADE = 3;
+const EQ = { low: ["lowshelf", 150], mid: ["peaking", 1000], high: ["highshelf", 5000] };
+const BASS_KILL_DB = -26;
+const FADE_BASS_DB = -12;
+const ECHO_FEEDBACK = 0.5;
+const RATE_GLIDE_STEP = 0.0025; // per timeupdate (~4/s): back to normal tempo over a few bars
+const DRIFT_GAIN = 0.5; // beat-lock correction strength
+const MAX_NUDGE = 0.03;
 
 export class Player extends EventTarget {
   constructor({ api, queue, fadeSec = 8 }) {
@@ -57,7 +64,7 @@ export class Player extends EventTarget {
     if (!this.queue.peekNext()) return;
     const idle = this.idleDeck;
     if (this.playing && !this.mix && idle.track === this.queue.peekNext() && !idle.failed && !idle.pending) {
-      this.#startMix(fadeSec);
+      this.#startMix(this.#fadePlan(fadeSec, this.activeDeck.audio.currentTime));
     } else {
       if (this.mix) this.#finishMix();
       this.queue.next();
@@ -126,7 +133,10 @@ export class Player extends EventTarget {
     audio.crossOrigin = "anonymous";
     audio.preload = "auto";
     audio.setAttribute("playsinline", "");
-    const deck = { n, audio, gain: null, shelf: null, track: null, info: null, failed: false };
+    audio.preservesPitch = true; // tempo changes for beatmatching must not change the key
+    audio.webkitPreservesPitch = true;
+    const deck = { n, audio, gain: null, low: null, mid: null, high: null, hp: null, send: null, delay: null,
+                   track: null, info: null, dj: null, failed: false };
     audio.addEventListener("timeupdate", () => this.#onTime(deck));
     audio.addEventListener("ended", () => this.#onEnded(deck));
     audio.addEventListener("error", () => this.#onError(deck));
@@ -153,15 +163,40 @@ export class Player extends EventTarget {
     if (this.ctx) return;
     if (navigator.audioSession) navigator.audioSession.type = "playback";
     this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const ctx = this.ctx;
     for (const d of this.decks) {
-      d.shelf = this.ctx.createBiquadFilter();
-      d.shelf.type = "lowshelf";
-      d.shelf.frequency.value = SHELF_HZ;
-      d.shelf.gain.value = 0;
-      d.gain = this.ctx.createGain();
+      for (const [band, [type, hz]] of Object.entries(EQ)) {
+        d[band] = ctx.createBiquadFilter();
+        d[band].type = type;
+        d[band].frequency.value = hz;
+        d[band].gain.value = 0;
+      }
+      d.hp = ctx.createBiquadFilter();
+      d.hp.type = "highpass";
+      d.hp.frequency.value = 10;
+      d.gain = ctx.createGain();
       d.gain.gain.value = d === this.activeDeck ? 1 : 0;
-      this.ctx.createMediaElementSource(d.audio).connect(d.shelf).connect(d.gain).connect(this.ctx.destination);
+      d.send = ctx.createGain();
+      d.send.gain.value = 0;
+      d.delay = ctx.createDelay(2);
+      const fb = ctx.createGain();
+      fb.gain.value = ECHO_FEEDBACK;
+      ctx.createMediaElementSource(d.audio).connect(d.low).connect(d.mid).connect(d.high).connect(d.hp);
+      d.hp.connect(d.gain).connect(ctx.destination);
+      d.hp.connect(d.send).connect(d.delay).connect(ctx.destination);
+      d.delay.connect(fb).connect(d.delay);
     }
+  }
+
+  /** EQ flat, filter open, echo send off. */
+  #resetFx(deck) {
+    if (!deck.low || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    for (const p of [deck.low.gain, deck.mid.gain, deck.high.gain, deck.hp.frequency, deck.send.gain]) {
+      p.cancelScheduledValues(now);
+    }
+    for (const p of [deck.low.gain, deck.mid.gain, deck.high.gain, deck.send.gain]) p.setValueAtTime(0, now);
+    deck.hp.frequency.setValueAtTime(10, now);
   }
 
   /*
@@ -182,8 +217,9 @@ export class Player extends EventTarget {
   #standby(deck) {
     if (!deck.audio.src || !deck.track || deck.failed || deck.pending || !this.ctx) return;
     deck.audio.loop = true;
+    deck.audio.playbackRate = 1;
     this.#setGain(deck, 0);
-    if (deck.shelf) deck.shelf.gain.value = 0;
+    this.#resetFx(deck);
     if (deck.audio.paused) deck.audio.play().catch((e) => this.#playFailed(deck.track, e));
   }
 
@@ -197,8 +233,18 @@ export class Player extends EventTarget {
   #load(deck, track, { stream = false } = {}) {
     deck.track = track;
     deck.info = null;
+    deck.dj = null;
     deck.failed = false;
     deck.pending = false;
+    this.plan = null;
+    if (track) {
+      this.api.dj?.(track.id).then((dj) => {
+        if (deck.track !== track) return;
+        deck.dj = dj;
+        this.plan = null;
+        if (dj && deck === this.activeDeck) this.#emit("dj", { track, dj });
+      });
+    }
     if (!track) {
       deck.srcTrack = null;
       deck.audio.loop = false;
@@ -284,7 +330,8 @@ export class Player extends EventTarget {
     d.audio.pause(); // the idle deck keeps its standby; #prefetch below reloads it if needed
     this.#load(d, this.queue.current(), { stream: true });
     this.#setGain(d, 1);
-    if (d.shelf) d.shelf.gain.value = 0;
+    this.#resetFx(d);
+    d.audio.playbackRate = 1;
     this.#setGain(this.idleDeck, 0);
     this.#announce();
     const track = d.track;
@@ -298,17 +345,42 @@ export class Player extends EventTarget {
       this.#emit("time", { pos: a.currentTime, dur: deck.info?.duration || a.duration || 0 });
       this.#updatePosition();
       this.#syncLockScreenState();
-      const info = deck.info && deck.info.end > 0 ? deck.info : null;
-      if (info && this.fadeSec > 0 && a.currentTime >= mixStartAt(info, this.fadeSec)) {
-        this.#autoAdvance();
-      } else if (info && this.fadeSec === 0 && a.currentTime >= info.end) {
-        this.#autoAdvance();
+      // After a beatmatched mix, ease the stretched tempo back to the track's own.
+      if (a.playbackRate !== 1) {
+        const r = a.playbackRate;
+        a.playbackRate = Math.abs(r - 1) <= RATE_GLIDE_STEP ? 1 : r - Math.sign(r - 1) * RATE_GLIDE_STEP;
       }
+      const info = deck.info && deck.info.end > 0 ? deck.info : null;
+      if (!info) return;
+      const plan = this.#currentPlan();
+      const startAt = plan ? plan.outStart : this.fadeSec > 0 ? mixStartAt(info, this.fadeSec) : info.end;
+      if (a.currentTime >= startAt) this.#autoAdvance(plan);
     } else if (this.mix && deck === this.mix.inc) {
       const m = this.mix;
-      this.#emit("time", { pos: deck.audio.currentTime, dur: deck.info?.duration || deck.audio.duration || 0 });
-      if (deck.audio.currentTime >= m.inStart + m.len) this.#finishMix();
+      const a = deck.audio;
+      this.#emit("time", { pos: a.currentTime, dur: deck.info?.duration || a.duration || 0 });
+      if (m.type === "beatmatch") {
+        // Keep the incoming beat locked to the outgoing one: nudge its speed by the phase error.
+        const expected = m.inStart + (m.out.audio.currentTime - m.outStart) * m.rate;
+        const err = a.currentTime - expected;
+        const nudge = Math.max(-MAX_NUDGE, Math.min(MAX_NUDGE, err * DRIFT_GAIN));
+        a.playbackRate = m.rate * m.out.audio.playbackRate * (1 - nudge);
+      }
+      if (a.currentTime >= m.inStart + m.len * m.rate) this.#finishMix();
     }
+  }
+
+  /** The planned transition from the current track into the preloaded next one (cached). */
+  #currentPlan() {
+    const out = this.activeDeck;
+    const inc = this.idleDeck;
+    if (!out.info || !inc.info || inc.pending || inc.track !== this.queue.peekNext()) return null;
+    const key = `${out.track?.id}>${inc.track?.id}>${this.fadeSec}>${!!out.dj}>${!!inc.dj}`;
+    if (this.plan?.key !== key) {
+      this.plan = { key, ...planTransition({ info: out.info, dj: out.dj }, { info: inc.info, dj: inc.dj },
+                                           { fadeSec: this.fadeSec }) };
+    }
+    return this.plan;
   }
 
   #onEnded(deck) {
@@ -333,7 +405,7 @@ export class Player extends EventTarget {
     }
   }
 
-  #autoAdvance() {
+  #autoAdvance(plan) {
     const idle = this.idleDeck;
     if (!this.queue.peekNext()) return; // last track: let it play out
     if (idle.failed) {
@@ -348,39 +420,96 @@ export class Player extends EventTarget {
     if (idle.track !== this.queue.peekNext()) { this.#prefetch(); return; }
     if (idle.pending) return; // still downloading; its element still holds the previous track
     if (idle.audio.readyState < 2) return; // not buffered yet; try again on next timeupdate
-    this.#startMix(this.fadeSec);
+    this.#startMix(plan ?? this.#fadePlan(this.fadeSec, this.activeDeck.audio.currentTime));
   }
 
-  #startMix(fadeSec) {
+  /** A plain equal-power fade starting now (manual skip, or no plan available). */
+  #fadePlan(fadeSec, outStart) {
     const out = this.activeDeck;
     const inc = this.idleDeck;
     const outInfo = out.info ?? normalizeInfo(null, out.audio.duration || 0);
-    const remaining = Math.max(0.1, (outInfo.end || out.audio.duration) - out.audio.currentTime);
+    const remaining = Math.max(0.1, (outInfo.end || out.audio.duration) - outStart);
     const inStart = inc.info?.start ?? 0;
     const inLen = inc.info?.end > 0 ? mixLength(fadeSec, inc.info.end - inStart) : Infinity;
     const len = Math.max(0.05, Math.min(mixLength(fadeSec, outInfo.end - outInfo.start), remaining, inLen));
-    inc.audio.loop = false; // leaving standby: it is already running, just jump to its start
-    inc.audio.currentTime = inStart;
-    this.mix = { out, inc, len, inStart };
+    return { type: "fade", outStart, inStart, len, rate: 1, bars: 0 };
+  }
+
+  #startMix(plan) {
+    const out = this.activeDeck;
+    const inc = this.idleDeck;
+    // timeupdate fires ~4×/s, so we usually arrive a little after the planned beat; a beatmatch
+    // makes up for it by starting the incoming that much further in, keeping the beats aligned.
+    const late = plan.type === "beatmatch" ? Math.max(0, out.audio.currentTime - plan.outStart) : 0;
+    const remaining = Math.max(0.05, plan.len - late);
+    inc.audio.loop = false; // leaving standby: it is already running, just jump into place
+    inc.audio.playbackRate = plan.rate * out.audio.playbackRate;
+    inc.audio.currentTime = plan.inStart + late * plan.rate;
+    this.mix = { out, inc, type: plan.type, len: plan.len, inStart: plan.inStart, outStart: plan.outStart, rate: plan.rate };
+    this.plan = null;
     this.queue.next();
     this.active = inc.n;
-    this.#emit("mix", { len, from: out.track, to: inc.track });
+    this.#emit("mix", { len: remaining, type: plan.type, bars: plan.bars, from: out.track, to: inc.track });
     this.#announce();
 
     if (!this.ctx) { inc.audio.play(); out.audio.pause(); this.mix = null; return; }
     const now = this.ctx.currentTime;
-    const { fadeOut, fadeIn } = equalPowerCurves(64);
     const gOut = out.gain.gain.value || 1;
     const gIn = gainFor(inc.info?.loudness ?? null);
-    out.gain.gain.cancelScheduledValues(now);
-    inc.gain.gain.cancelScheduledValues(now);
-    out.gain.gain.setValueCurveAtTime(fadeOut.map((v) => v * gOut), now, len);
-    inc.gain.gain.setValueCurveAtTime(fadeIn.map((v) => v * gIn), now, len);
-    inc.shelf.gain.setValueAtTime(0, now);
-    out.shelf.gain.setValueAtTime(0, now);
-    out.shelf.gain.linearRampToValueAtTime(SHELF_CUT_DB, now + len);
+    for (const p of [out.gain.gain, inc.gain.gain]) p.cancelScheduledValues(now);
+    this.#resetFx(inc);
+    this.#resetFx(out);
+    if (plan.type === "beatmatch") this.#scheduleBeatmatch(out, inc, gOut, gIn, now, remaining, plan.swapAt - late);
+    else if (plan.type === "echo") this.#scheduleEcho(out, inc, gOut, gIn, now, remaining, plan.echoDelay);
+    else this.#scheduleFade(out, inc, gOut, gIn, now, remaining);
     // Normally already running in standby; start it only if it wasn't (e.g. not loaded in time).
     if (inc.audio.paused) inc.audio.play().catch((e) => this.#playFailed(inc.track, e));
+  }
+
+  /** Equal-power fade; the outgoing bass is lowered so the two kicks don't pile up. */
+  #scheduleFade(out, inc, gOut, gIn, now, len) {
+    const { fadeOut, fadeIn } = equalPowerCurves(64);
+    out.gain.gain.setValueCurveAtTime(fadeOut.map((v) => v * gOut), now, len);
+    inc.gain.gain.setValueCurveAtTime(fadeIn.map((v) => v * gIn), now, len);
+    out.low.gain.linearRampToValueAtTime(FADE_BASS_DB, now + len);
+  }
+
+  /**
+   * DJ blend: incoming rises over the first half with its bass killed, then on the halfway
+   * downbeat the basses swap (incoming bass in, outgoing bass out) and the outgoing fades away.
+   */
+  #scheduleBeatmatch(out, inc, gOut, gIn, now, len, swapAt) {
+    const swap = Math.min(Math.max(0.05, swapAt), len - 0.05);
+    const beat = Math.min(0.5, (len - swap) / 4);
+    const { fadeOut, fadeIn } = equalPowerCurves(64);
+    inc.low.gain.setValueAtTime(BASS_KILL_DB, now);
+    inc.gain.gain.setValueCurveAtTime(fadeIn.map((v) => v * gIn), now, swap);
+    inc.low.gain.setValueAtTime(BASS_KILL_DB, now + swap);
+    inc.low.gain.linearRampToValueAtTime(0, now + swap + beat);
+    out.low.gain.setValueAtTime(0, now + swap);
+    out.low.gain.linearRampToValueAtTime(BASS_KILL_DB, now + swap + beat);
+    out.gain.gain.setValueAtTime(gOut, now);
+    out.gain.gain.setValueCurveAtTime(fadeOut.map((v) => v * gOut), now + swap, len - swap);
+    out.high.gain.setValueAtTime(0, now + swap);
+    out.high.gain.linearRampToValueAtTime(-6, now + len);
+  }
+
+  /**
+   * Echo out: the outgoing track's last beat is fed into a ¾-beat echo, its dry signal drops
+   * and a high-pass sweeps up while the echoes ring out; the incoming track fades in under it.
+   */
+  #scheduleEcho(out, inc, gOut, gIn, now, len, echoDelay) {
+    const beat = echoDelay / 0.75;
+    const cut = Math.min(beat, len / 2);
+    out.delay.delayTime.setValueAtTime(echoDelay, now);
+    out.send.gain.setValueAtTime(0.9, now);
+    out.send.gain.setValueAtTime(0, now + cut);
+    out.gain.gain.setValueAtTime(gOut, now);
+    out.gain.gain.linearRampToValueAtTime(0, now + cut + 0.15);
+    out.hp.frequency.setValueAtTime(10, now);
+    out.hp.frequency.exponentialRampToValueAtTime(800, now + cut);
+    const { fadeIn } = equalPowerCurves(64);
+    inc.gain.gain.setValueCurveAtTime(fadeIn.map((v) => v * gIn), now, len);
   }
 
   #finishMix() {
@@ -396,9 +525,15 @@ export class Player extends EventTarget {
       m.out.gain.gain.setValueAtTime(0, now);
       m.inc.gain.gain.cancelScheduledValues(now);
       m.inc.gain.gain.setValueAtTime(gainFor(m.inc.info?.loudness ?? null), now);
-      m.out.shelf.gain.cancelScheduledValues(now);
-      m.out.shelf.gain.setValueAtTime(0, now);
+      this.#resetFx(m.inc);
+      // the outgoing deck's echo tail keeps ringing; only its dry path and EQ reset
+      for (const p of [m.out.low.gain, m.out.mid.gain, m.out.high.gain]) {
+        p.cancelScheduledValues(now);
+        p.setValueAtTime(0, now);
+      }
     }
+    // The incoming deck keeps its stretched tempo; #onTime glides it back to normal.
+    m.inc.audio.playbackRate = m.rate * m.out.audio.playbackRate;
     this.#prefetch(true);
     this.#emit("mixend", {});
     this.#emitState();
@@ -408,6 +543,8 @@ export class Player extends EventTarget {
     const t = this.queue.current();
     this.#emit("track", t);
     this.#setMetadata(t);
+    const d = this.activeDeck;
+    if (d.dj && d.track === t) this.#emit("dj", { track: t, dj: d.dj });
   }
 
   #setMetadata(t) {

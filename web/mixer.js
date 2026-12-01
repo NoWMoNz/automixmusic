@@ -114,8 +114,10 @@ export function planTransition(out, inc, { fadeSec }) {
     }
   }
 
-  const len = mixLength(fadeSec, outInfo.end - outInfo.start);
-  return { type: "fade", outStart: mixStartAt(outInfo, fadeSec), inStart: inInfo.start ?? 0, len, rate: 1, bars: 0 };
+  const inStart = inInfo.start ?? 0;
+  const inRoom = inInfo.end > 0 ? mixLength(fadeSec, inInfo.end - inStart) : Infinity;
+  const len = Math.min(mixLength(fadeSec, outInfo.end - outInfo.start), inRoom);
+  return { type: "fade", outStart: Math.max(outInfo.start, outInfo.end - len), inStart, len, rate: 1, bars: 0 };
 }
 
 /** Equal-power crossfade curves (cos/sin quarter wave). */

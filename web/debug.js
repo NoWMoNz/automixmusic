@@ -1,9 +1,10 @@
 // Diagnostics overlay for real devices. Enable by adding "&debug=1" to the share link.
 // Shows both decks, what the lock screen was told, and an event log that survives screen lock.
 
-export const VERSION = "2026-12-01.12";
+export const VERSION = "2026-12-01.13";
 
 export function installDebug(getPlayer) {
+  window.__getPlayer = getPlayer; // lets automated tests read the planned transition
   const log = [];
   const t0 = Date.now();
   const push = (msg) => {
