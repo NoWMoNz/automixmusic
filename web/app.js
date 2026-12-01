@@ -26,6 +26,12 @@ function fmt(sec) {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
+// Paint the filled part of a range slider (WebKit has no ::-progress).
+function fill(input) {
+  const max = +input.max || 100;
+  input.style.setProperty("--p", `${Math.min(100, Math.max(0, (+input.value / max) * 100))}%`);
+}
+
 let toastTimer;
 function toast(msg) {
   const t = $("toast");
@@ -101,7 +107,9 @@ function channelLine(track) {
 function renderNow(track) {
   $("title").textContent = track ? track.title : "ยังไม่มีเพลง";
   $("channel").textContent = track ? channelLine(track) : "วางลิงก์ด้านบนแล้วกดโหลด";
-  $("cover").style.backgroundImage = track ? `url("${track.thumbnail}")` : "";
+  const art = track ? `url("${track.thumbnail}")` : "";
+  $("cover").style.backgroundImage = art;
+  $("backdrop").style.backgroundImage = art;
   if (!$("fader").classList.contains("mixing")) {
     // During a mix the fader keeps showing "from → to" until the mix ends.
     const nxt = player?.queue.peekNext();
@@ -139,6 +147,7 @@ function renderQueue() {
 function renderPlayState(s) {
   const btn = $("play");
   btn.classList.toggle("is-playing", s === "playing" || s === "loading");
+  $("player").classList.toggle("is-playing", s === "playing" || s === "loading");
   btn.classList.toggle("is-loading", s === "loading");
   btn.setAttribute("aria-label", s === "paused" ? "เล่น" : "หยุด");
 }
@@ -187,9 +196,10 @@ function createPlayer(q) {
     if (!seeking) {
       $("seek").max = String(dur || 100);
       $("seek").value = String(pos);
+      fill($("seek"));
     }
     $("pos").textContent = fmt(pos);
-    $("dur").textContent = fmt(dur);
+    $("dur").textContent = `-${fmt(dur - pos)}`;
   });
   player.addEventListener("state", (e) => renderPlayState(e.detail));
   player.addEventListener("offline", () => showOffline());
@@ -247,12 +257,19 @@ function wireControls() {
     }
   });
   const seek = $("seek");
-  seek.addEventListener("input", () => { seeking = true; $("pos").textContent = fmt(+seek.value); });
+  seek.addEventListener("input", () => {
+    seeking = true;
+    fill(seek);
+    $("pos").textContent = fmt(+seek.value);
+    $("dur").textContent = `-${fmt(+seek.max - +seek.value)}`;
+  });
   seek.addEventListener("change", () => { seeking = false; player?.seek(+seek.value); });
   const fade = $("fade");
   fade.value = String(state.fadeSec);
+  fill(fade);
   $("fadeOut").textContent = String(state.fadeSec);
   fade.addEventListener("input", () => {
+    fill(fade);
     state.fadeSec = +fade.value;
     $("fadeOut").textContent = fade.value;
     player?.setFade(state.fadeSec);
