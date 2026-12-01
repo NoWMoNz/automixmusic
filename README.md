@@ -25,3 +25,5 @@
 - ถ้า Cloudflare ตอบ 429 ตอนเปิด tunnel ระบบจะลองใหม่เองทุก 1 นาที
 - ทดสอบในเครื่อง: `cd server` แล้ว `set AUTOMIX_SERVE_WEB=1 && .venv\Scripts\python -m app` เปิด `http://localhost:8787/web/#k=<key>`
 - รันเทสต์: `cd server && .venv\Scripts\python -m pytest` และ `cd web && npm test`
+- **iPhone หน้าจอล็อกไม่ขึ้นชื่อเพลง/รูป:** ตรวจว่าไม่ได้เปิดใน Safari แท็บส่วนตัว (Private) — Safari ซ่อนข้อมูลเพลงบนหน้าจอล็อกในโหมดนั้น
+- **ดีบักบนมือถือ:** ต่อท้ายลิงก์แชร์ด้วย `&debug=1` จะมีกล่องสถานะ/บันทึกเหตุการณ์ด้านล่างจอ
