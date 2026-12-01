@@ -64,13 +64,11 @@ test("mix length setting scales the blend", () => {
   assert.ok(p.bars <= 8 && p.bars >= 2, `bars ${p.bars}`);
 });
 
-test("tempos too far apart → echo out on the last downbeat that fits", () => {
+test("tempos too far apart → plain crossfade", () => {
   const p = planTransition(outTrack("8A", 128), inTrack("8A", 95), { fadeSec: 8 });
-  assert.equal(p.type, "echo");
+  assert.equal(p.type, "fade");
   assert.equal(p.rate, 1);
-  assert.ok(p.len > 0 && p.len <= 8);
-  near(p.echoDelay, 0.75 * 60 / 128, 1e-6);
-  assert.ok(p.outStart + p.len <= 200);
+  assert.ok(p.len > 0 && p.outStart + p.len <= 200);
 });
 
 test("no beat analysis → plain fade at the end (previous behaviour)", () => {

@@ -76,8 +76,7 @@ function latestOnGrid(dj, step, limit) {
  *   beatmatch — tempos within ±8%: incoming is time-stretched to the outgoing tempo, starts on its
  *               first downbeat exactly on an outgoing phrase boundary, bass swaps halfway.
  *               16 bars when keys are compatible, at most 8 when they clash.
- *   echo      — tempos too far apart: outgoing echoes out on its last downbeat, incoming fades in.
- *   fade      — no beat analysis yet: equal-power fade before the end (the original behaviour).
+ *   fade      — no beat analysis, or tempos too far apart: equal-power fade before the end.
  *   cut       — mix length 0.
  * Times are in each track's own media time; `len` is real seconds.
  */
@@ -102,15 +101,6 @@ export function planTransition(out, inc, { fadeSec }) {
       const outStart = latestOnGrid(out.dj, PHRASE_BEATS, outInfo.end - len);
       if (outStart == null) continue;
       return { type: "beatmatch", outStart, inStart: inDown, len, rate, bars, swapAt: len / 2 };
-    }
-  }
-
-  if (hasGrid(out.dj)) {
-    const beat = 60 / out.dj.bpm;
-    const len = Math.min(Math.max(fadeSec, 2), 8);
-    const outStart = latestOnGrid(out.dj, 4, outInfo.end - len);
-    if (outStart != null) {
-      return { type: "echo", outStart, inStart: inDown ?? inInfo.start, len, rate: 1, bars: 0, echoDelay: 0.75 * beat };
     }
   }
 

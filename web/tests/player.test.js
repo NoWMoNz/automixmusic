@@ -14,7 +14,6 @@ class FakeCtx {
   constructor() { this.currentTime = 0; this.destination = {}; this.state = "running"; }
   createGain() { return { gain: new FakeParam(1), connect: (n) => n }; }
   createBiquadFilter() { return { type: "", frequency: new FakeParam(0), gain: new FakeParam(0), Q: new FakeParam(1), connect: (n) => n }; }
-  createDelay() { return { delayTime: new FakeParam(0), connect: (n) => n }; }
   createMediaElementSource() { return { connect: (n) => n }; }
   resume() { callOrder.push("ctx.resume"); return Promise.resolve(); }
 }
@@ -482,15 +481,12 @@ test("beatmatch keeps the incoming deck locked to the beat", async () => {
   assert.ok(inc.playbackRate < p.mix.rate, "slowed down to fall back into phase");
 });
 
-test("tempos too far apart → echo out", async () => {
+test("tempos too far apart → plain crossfade at normal speed", async () => {
   const djs = { a: DJ.a, b: beatGrid(95, 0.5, 300, 0, "8A") };
   const { p, out, ev } = await djPlaying(djs);
   out.audio.currentTime = 199;
   out.audio.fire("timeupdate");
-  assert.equal(ev.find(([t]) => t === "mix")[1].type, "echo");
-  const sendEvents = p.mix.out.send.gain.events;
-  assert.ok(sendEvents.some(([k, v]) => k === "set" && v >= 0.5), "outgoing fed into the echo");
-  assert.ok(Math.abs(p.mix.out.delay.delayTime.value - 0.75 * 60 / 128) < 1e-9);
+  assert.equal(ev.find(([t]) => t === "mix")[1].type, "fade");
   assert.equal(p.mix.inc.audio.playbackRate, 1);
 });
 

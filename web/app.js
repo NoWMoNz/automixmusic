@@ -1,10 +1,10 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=13";
-import { Queue } from "./queue.js?v=13";
-import { Player } from "./player.js?v=13";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=15";
+import { Queue } from "./queue.js?v=15";
+import { Player } from "./player.js?v=15";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=13");
+  const { installDebug } = await import("./debug.js?v=15");
   installDebug(() => player);
 }
 
@@ -217,7 +217,7 @@ function createPlayer(q) {
   player.addEventListener("mix", (e) => {
     const { type, bars } = e.detail;
     $("mixType").textContent =
-      type === "beatmatch" ? `บีตแมตช์ ${bars} ห้อง` : type === "echo" ? "Echo out" : type === "cut" ? "ตัดเพลง" : "";
+      type === "beatmatch" ? `บีตแมตช์ ${bars} ห้อง` : type === "cut" ? "ตัดเพลง" : "";
     const f = $("fader");
     f.style.setProperty("--mix-ms", `${Math.round(e.detail.len * 1000)}ms`);
     f.classList.remove("mixing");
