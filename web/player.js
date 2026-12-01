@@ -343,8 +343,21 @@ export class Player extends EventTarget {
       m.out.shelf.gain.setValueAtTime(0, now);
     }
     this.#prefetch(true);
+    this.#rebindLockScreen();
     this.#emit("mixend", {});
     this.#emitState();
+  }
+
+  /**
+   * iOS binds the lock screen to the element whose play state changed LAST, pauses included
+   * (on device: after a skip the old deck's pause made it show ▶ during playback). Touch the
+   * playing deck so it is that element; pause+play in the same tick doesn't interrupt sound.
+   */
+  #rebindLockScreen() {
+    const a = this.activeDeck.audio;
+    if (a.paused) return;
+    a.pause();
+    a.play().catch((e) => this.#playFailed(this.activeDeck.track, e));
   }
 
   #announce() {

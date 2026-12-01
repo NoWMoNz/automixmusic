@@ -30,11 +30,13 @@ class FakeAudio extends EventTarget {
   play() {
     this.playLog.push({ muted: this.muted, src: this.src });
     callOrder.push(this.muted ? "unlock.play" : "audio.play");
+    FakeAudio.stateLog.push(["play", this]);
     if (FakeAudio.playError) { this.paused = true; return Promise.reject(FakeAudio.playError); }
     this.paused = false;
     return Promise.resolve();
   }
-  pause() { this.paused = true; }
+  pause() { this.paused = true; FakeAudio.stateLog.push(["pause", this]); }
+  static stateLog = [];
   fire(type) { this.dispatchEvent(new Event(type)); }
 }
 globalThis.window = { AudioContext: FakeCtx };
@@ -209,6 +211,21 @@ test("idle deck is unlocked before the active deck starts, never left running", 
   const unlock = callOrder.indexOf("unlock.play");
   assert.ok(unlock >= 0, "idle was unlocked");
   assert.ok(unlock < callOrder.indexOf("audio.play"), callOrder.join(" → "));
+});
+
+// On device: after a lock-screen skip (mix → old deck paused) the lock screen showed ▶ again.
+// iOS binds to the element whose play state changed last — including a pause.
+test("after a mix the playing deck is the last element to change play state", async () => {
+  const { p } = await mixing(makeApi());
+  const inc = p.mix.inc;
+  FakeAudio.stateLog.length = 0;
+  inc.audio.currentTime = p.mix.inStart + p.mix.len + 0.1;
+  inc.audio.fire("timeupdate"); // finishes the mix → pauses the old deck
+  assert.equal(p.mix, null);
+  const last = FakeAudio.stateLog.at(-1);
+  assert.deepEqual([last[0], last[1] === inc.audio], ["play", true],
+    FakeAudio.stateLog.map(([op, el]) => `${op}:${el === inc.audio ? "active" : "other"}`).join(" → "));
+  assert.equal(inc.audio.paused, false);
 });
 
 test("lock screen shows the playing track once audio actually starts", async () => {

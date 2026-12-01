@@ -1,10 +1,10 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=9";
-import { Queue } from "./queue.js?v=9";
-import { Player } from "./player.js?v=9";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=10";
+import { Queue } from "./queue.js?v=10";
+import { Player } from "./player.js?v=10";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=9");
+  const { installDebug } = await import("./debug.js?v=10");
   installDebug(() => player);
 }
 
