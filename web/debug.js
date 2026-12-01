@@ -1,7 +1,7 @@
 // Diagnostics overlay for real devices. Enable by adding "&debug=1" to the share link.
 // Shows both decks, what the lock screen was told, and an event log that survives screen lock.
 
-export const VERSION = "2026-12-01.3";
+export const VERSION = "2026-12-01.4";
 
 export function installDebug(getPlayer) {
   const log = [];
@@ -37,8 +37,15 @@ export function installDebug(getPlayer) {
       } catch (e) { push(`position ✖ ${e.name}: ${e.message}`); }
     };
     const sah = ms.setActionHandler.bind(ms);
+    window.__mediaHandlers = {}; // lets automated tests press lock-screen buttons
     ms.setActionHandler = (action, fn) => {
-      try { sah(action, fn ? (d) => { push(`ACTION ${action} ${d?.seekTime?.toFixed?.(1) ?? ""}`); fn(d); } : null); }
+      const wrapped = fn ? (d) => {
+        push(`ACTION ${action} ${d?.seekTime?.toFixed?.(1) ?? ""}`);
+        try { const r = fn(d); r?.catch?.((e) => push(`ACTION ${action} ✖ ${e?.name}: ${e?.message}`)); }
+        catch (e) { push(`ACTION ${action} ✖ ${e?.name}: ${e?.message}`); }
+      } : null;
+      window.__mediaHandlers[action] = wrapped;
+      try { sah(action, wrapped); push(`handler ${action} ✓`); }
       catch (e) { push(`handler ${action} ✖ ${e.name}`); }
     };
   } else {
