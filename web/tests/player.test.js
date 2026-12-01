@@ -190,42 +190,67 @@ test("media error while the server is up still skips the track", async () => {
 });
 
 // ---------- lock screen "Now Playing" (iOS) ----------
-test("unlocking the idle deck plays it muted so iOS doesn't show it on the lock screen", async () => {
+// Device findings: iOS binds the lock screen to whichever element changed play state last
+// (a pause too), and starting/stopping elements around a transition makes audio stutter.
+// Design: both decks keep running; the idle deck plays silently (gain 0, looping) in standby.
+const label = (p, el) => (el === p.decks[0].audio ? "deck0" : "deck1");
+
+test("while playing, the idle deck runs silently in standby", async () => {
   const { p } = await playing(makeApi());
-  const idle = p.idleDeck.audio;
-  assert.ok(idle.playLog.length >= 1, "idle deck was unlocked");
-  assert.ok(idle.playLog.every((x) => x.muted), "every unlock play was muted");
-  assert.equal(idle.muted, false, "unmuted again afterwards");
-  assert.equal(idle.paused, true);
+  const idle = p.idleDeck;
+  assert.equal(idle.audio.paused, false, "idle running");
+  assert.equal(idle.audio.loop, true, "idle loops so it never ends");
+  assert.equal(idle.gain.gain.value, 0, "idle silent");
+  assert.equal(idle.audio.muted, false);
 });
 
-// On device: the idle deck's unlock started playing (6.0s active playing, 7.1s idle playing →
-// pause), so iOS bound the lock screen to the paused idle deck and showed ▶ during playback.
-test("idle deck is unlocked before the active deck starts, never left running", async () => {
-  callOrder.length = 0;
+test("first play starts the idle deck before the active deck, inside the tap", async () => {
+  FakeAudio.stateLog.length = 0;
   const p = new Player({ api: makeApi(), queue: new Queue(TR) });
   const started = p.play();
-  const idle = p.idleDeck.audio;
-  assert.equal(idle.paused, true, "idle paused synchronously, inside the same tap");
+  const plays = FakeAudio.stateLog.filter(([op]) => op === "play").map(([, el]) => el);
+  assert.ok(plays.includes(p.idleDeck.audio), "idle started synchronously");
+  assert.equal(plays.at(-1), p.activeDeck.audio, "active deck started last");
   await started;
-  const unlock = callOrder.indexOf("unlock.play");
-  assert.ok(unlock >= 0, "idle was unlocked");
-  assert.ok(unlock < callOrder.indexOf("audio.play"), callOrder.join(" → "));
 });
 
-// On device: after a lock-screen skip (mix → old deck paused) the lock screen showed ▶ again.
-// iOS binds to the element whose play state changed last — including a pause.
-test("after a mix the playing deck is the last element to change play state", async () => {
+test("starting a mix does not start or stop any element (no stutter on skip)", async () => {
+  const { p } = await playing(makeApi());
+  const out = p.activeDeck;
+  out.audio.duration = 200;
+  out.audio.currentTime = 192.5;
+  p.idleDeck.audio.readyState = 4;
+  FakeAudio.stateLog.length = 0;
+  out.audio.fire("timeupdate");
+  assert.ok(p.mix, "mix started");
+  assert.deepEqual(FakeAudio.stateLog.map(([op, el]) => `${op}:${label(p, el)}`), []);
+  assert.equal(p.mix.inc.audio.loop, false, "incoming no longer loops");
+  assert.equal(p.mix.inc.audio.currentTime, p.mix.inStart, "incoming jumped to its start");
+});
+
+test("finishing a mix never pauses the audible deck and ends with every deck running", async () => {
   const { p } = await mixing(makeApi());
   const inc = p.mix.inc;
   FakeAudio.stateLog.length = 0;
   inc.audio.currentTime = p.mix.inStart + p.mix.len + 0.1;
-  inc.audio.fire("timeupdate"); // finishes the mix → pauses the old deck
+  inc.audio.fire("timeupdate"); // finishes the mix
   assert.equal(p.mix, null);
-  const last = FakeAudio.stateLog.at(-1);
-  assert.deepEqual([last[0], last[1] === inc.audio], ["play", true],
-    FakeAudio.stateLog.map(([op, el]) => `${op}:${el === inc.audio ? "active" : "other"}`).join(" → "));
-  assert.equal(inc.audio.paused, false);
+  assert.ok(!FakeAudio.stateLog.some(([, el]) => el === inc.audio), "audible deck untouched");
+  assert.ok(p.decks.every((d) => !d.audio.paused), "both decks running");
+  assert.equal(p.idleDeck.gain.gain.value, 0, "old deck silent");
+  assert.equal(p.idleDeck.audio.loop, true, "old deck in standby");
+  assert.equal(FakeAudio.stateLog.at(-1)?.[0] ?? "play", "play", "last change is a play");
+});
+
+test("pause stops both decks; play resumes both with the active deck last", async () => {
+  const { p } = await playing(makeApi());
+  p.pause();
+  assert.ok(p.decks.every((d) => d.audio.paused));
+  FakeAudio.stateLog.length = 0;
+  await p.play();
+  assert.ok(p.decks.every((d) => !d.audio.paused), "both running again");
+  const plays = FakeAudio.stateLog.filter(([op]) => op === "play").map(([, el]) => el);
+  assert.equal(plays.at(-1), p.activeDeck.audio, "active deck started last");
 });
 
 test("lock screen shows the playing track once audio actually starts", async () => {

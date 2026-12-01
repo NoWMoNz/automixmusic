@@ -18,7 +18,6 @@ export class Player extends EventTarget {
     this.decks = [this.#makeDeck(0), this.#makeDeck(1)];
     this.active = 0;
     this.mix = null; // { out, inc, len, inStart }
-    this.unlocked = false;
     this.#setupMediaSession();
     this.#warm();
   }
@@ -35,9 +34,9 @@ export class Player extends EventTarget {
     // to whatever started last, and only the element passes lock-screen buttons to our
     // handlers (bound to the context, "pause" just muted it while the song ran on).
     this.ctx?.resume();
-    // Unlock the idle deck BEFORE the active deck starts, so the active deck is the last
-    // thing to start and the lock screen binds to it.
-    this.#unlockIdle();
+    // Start the idle deck's silent standby first (inside the tap, so iOS lets it play later),
+    // then the active deck, so the audible deck is the last element to start.
+    this.#startIdle();
     const d = this.activeDeck;
     if (!d.track || d.track !== this.queue.current()) {
       return this.#hardStart(); // its audio.play() runs synchronously inside the tap
@@ -101,7 +100,6 @@ export class Player extends EventTarget {
     for (const d of this.decks) { d.audio.pause(); this.#load(d, null); }
     this.queue = queue;
     this.active = 0;
-    this.unlocked = false;
     this.#announce();
     this.#warm();
   }
@@ -163,28 +161,31 @@ export class Player extends EventTarget {
     }
   }
 
-  #unlockIdle() {
-    // iOS only lets an element play later if it was first played inside a tap.
-    if (this.unlocked) return;
-    this.unlocked = true;
+  /*
+   * Standby: the idle deck keeps playing silently (gain 0, looping) whenever the player plays.
+   * Found on device: iOS binds the lock screen to the element whose play state changed last
+   * (pauses included) and stutters when elements start/stop mid-song. With both decks always
+   * running, a mix starts/stops nothing, and whichever deck iOS binds to is playing (⏸).
+   */
+  #startIdle() {
     const idle = this.idleDeck;
     if (!idle.track && this.queue.peekNext()) this.#load(idle, this.queue.peekNext());
-    if (!idle.audio.src) return;
-    idle.gain && (idle.gain.gain.value = 0);
-    // play() inside the tap lifts iOS's per-element "needs a tap" rule; pausing in the same
-    // instant means it never actually starts, so iOS can't bind the lock screen to it
-    // (when it did start, the lock screen showed ▶ during playback).
-    idle.audio.muted = true;
-    const started = idle.audio.play();
-    idle.audio.pause();
-    idle.audio.muted = false;
-    Promise.resolve(started).catch(() => {}); // AbortError from the immediate pause is expected
+    this.#standby(idle);
+  }
+
+  #standby(deck) {
+    if (!deck.audio.src || !deck.track || deck.failed || !this.ctx) return;
+    deck.audio.loop = true;
+    this.#setGain(deck, 0);
+    if (deck.shelf) deck.shelf.gain.value = 0;
+    if (deck.audio.paused) deck.audio.play().catch((e) => this.#playFailed(deck.track, e));
   }
 
   #load(deck, track) {
     deck.track = track;
     deck.info = null;
     deck.failed = false;
+    deck.audio.loop = false;
     if (!track) { deck.audio.removeAttribute("src"); deck.audio.load(); return; }
     deck.audio.src = this.api.trackUrl(track.id);
     deck.audio.load();
@@ -217,6 +218,7 @@ export class Player extends EventTarget {
     const nxt = this.queue.peekNext();
     const idle = this.idleDeck;
     if (force || idle.track !== nxt || idle.failed) this.#load(idle, nxt);
+    if (this.playing) this.#standby(idle);
   }
 
   #setGain(deck, value) {
@@ -228,8 +230,8 @@ export class Player extends EventTarget {
 
   async #hardStart() {
     this.#ensureContext();
-    for (const d of this.decks) d.audio.pause();
     const d = this.activeDeck;
+    d.audio.pause(); // the idle deck keeps its standby; #prefetch below reloads it if needed
     this.#load(d, this.queue.current());
     this.#setGain(d, 1);
     if (d.shelf) d.shelf.gain.value = 0;
@@ -306,6 +308,7 @@ export class Player extends EventTarget {
     const inStart = inc.info?.start ?? 0;
     const inLen = inc.info?.end > 0 ? mixLength(fadeSec, inc.info.end - inStart) : Infinity;
     const len = Math.max(0.05, Math.min(mixLength(fadeSec, outInfo.end - outInfo.start), remaining, inLen));
+    inc.audio.loop = false; // leaving standby: it is already running, just jump to its start
     inc.audio.currentTime = inStart;
     this.mix = { out, inc, len, inStart };
     this.queue.next();
@@ -325,14 +328,16 @@ export class Player extends EventTarget {
     inc.shelf.gain.setValueAtTime(0, now);
     out.shelf.gain.setValueAtTime(0, now);
     out.shelf.gain.linearRampToValueAtTime(SHELF_CUT_DB, now + len);
-    inc.audio.play().catch((e) => this.#emit("error", { track: inc.track, message: String(e) }));
+    // Normally already running in standby; start it only if it wasn't (e.g. not loaded in time).
+    if (inc.audio.paused) inc.audio.play().catch((e) => this.#playFailed(inc.track, e));
   }
 
   #finishMix() {
     const m = this.mix;
     if (!m) return;
     this.mix = null;
-    m.out.audio.pause();
+    // The old deck is NOT paused (that stuttered and stole the lock screen); it is silenced
+    // and goes straight back to standby with the next track via #prefetch.
     if (this.ctx) {
       const now = this.ctx.currentTime;
       m.out.gain.gain.cancelScheduledValues(now);
@@ -343,21 +348,8 @@ export class Player extends EventTarget {
       m.out.shelf.gain.setValueAtTime(0, now);
     }
     this.#prefetch(true);
-    this.#rebindLockScreen();
     this.#emit("mixend", {});
     this.#emitState();
-  }
-
-  /**
-   * iOS binds the lock screen to the element whose play state changed LAST, pauses included
-   * (on device: after a skip the old deck's pause made it show ▶ during playback). Touch the
-   * playing deck so it is that element; pause+play in the same tick doesn't interrupt sound.
-   */
-  #rebindLockScreen() {
-    const a = this.activeDeck.audio;
-    if (a.paused) return;
-    a.pause();
-    a.play().catch((e) => this.#playFailed(this.activeDeck.track, e));
   }
 
   #announce() {
