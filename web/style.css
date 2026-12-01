@@ -1,0 +1,169 @@
+:root {
+  --ink: #1b1426;
+  --surface: #261d36;
+  --line: #3a2e50;
+  --text: #f3ecff;
+  --muted: #b6a8cc;
+  --now: #ffb547;
+  --next: #7fd1c7;
+  --danger: #ff8a8a;
+  --radius-lg: 18px;
+  --radius-sm: 10px;
+  --mix-ms: 8000ms;
+  color-scheme: dark;
+}
+
+* { box-sizing: border-box; }
+
+html, body { margin: 0; background: var(--ink); color: var(--text); }
+
+body {
+  font-family: "Anuphan", "Noto Sans Thai", system-ui, sans-serif;
+  font-size: 16px;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+}
+
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+
+button, input { font: inherit; color: inherit; }
+button { cursor: pointer; }
+button:disabled { cursor: default; opacity: .45; }
+:focus-visible { outline: 2px solid var(--now); outline-offset: 3px; }
+
+.app {
+  max-width: 1040px;
+  margin: 0 auto;
+  padding: 20px 18px 48px;
+  display: grid;
+  gap: 20px;
+  grid-template-columns: 1fr;
+  grid-template-areas: "loader" "notice" "player" "queue";
+}
+
+/* ---------- loader ---------- */
+.loader { grid-area: loader; display: flex; gap: 8px; }
+.loader input {
+  flex: 1; min-width: 0;
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  padding: 12px 14px;
+}
+.loader input::placeholder { color: var(--muted); }
+.loader button {
+  border: 0; border-radius: var(--radius-sm); padding: 0 18px;
+  background: var(--now); color: var(--ink); font-weight: 600;
+}
+
+.notice {
+  grid-area: notice; margin: 0;
+  padding: 12px 14px; border-radius: var(--radius-sm);
+  border: 1px solid var(--line); color: var(--text);
+}
+.notice button {
+  margin-left: 8px; background: none; border: 1px solid var(--muted);
+  border-radius: 999px; padding: 2px 12px;
+}
+
+/* ---------- player ---------- */
+.player { grid-area: player; display: grid; gap: 16px; align-content: start; }
+
+.cover {
+  aspect-ratio: 16 / 9; border-radius: var(--radius-lg);
+  background: var(--surface) center / cover no-repeat;
+  box-shadow: 0 24px 60px -30px #000;
+}
+
+.now h1 {
+  margin: 0; font-size: clamp(1.35rem, 4.5vw, 1.75rem); line-height: 1.25; font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.now p { margin: 4px 0 0; color: var(--muted); }
+
+.progress input { width: 100%; }
+.times { display: flex; justify-content: space-between; color: var(--muted); font-size: .875rem; font-variant-numeric: tabular-nums; }
+
+.controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.controls svg { width: 24px; height: 24px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+.icon, .icon-spacer { width: 48px; height: 48px; }
+.icon { display: grid; place-items: center; border: 0; background: none; border-radius: 50%; color: var(--text); }
+.icon[aria-pressed="true"] { color: var(--now); }
+.play {
+  width: 72px; height: 72px; border-radius: 50%; border: 0;
+  background: var(--now); color: var(--ink); display: grid; place-items: center;
+}
+.play svg { width: 30px; height: 30px; fill: currentColor; stroke: none; }
+.play .i-pause { display: none; }
+.play.is-playing .i-play { display: none; }
+.play.is-playing .i-pause { display: block; }
+.play.is-loading { animation: pulse 1.2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .6; } }
+
+/* ---------- crossfader: the one memorable thing ---------- */
+.fader {
+  display: grid; grid-template-columns: 1fr 2fr 1fr; align-items: center; gap: 10px;
+  font-size: .8125rem;
+}
+.fader .side { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.fader .now-side { color: var(--now); }
+.fader .next-side { color: var(--next); text-align: right; }
+.rail {
+  position: relative; height: 10px; border-radius: 999px;
+  background: linear-gradient(90deg, var(--now), var(--next));
+  opacity: .35;
+}
+.fader.mixing .rail { opacity: 1; }
+.knob {
+  position: absolute; top: 50%; left: 0; width: 22px; height: 22px; margin-top: -11px;
+  border-radius: 50%; background: var(--text); border: 4px solid var(--ink);
+  transform: translateX(0);
+}
+.fader.mixing .knob {
+  left: calc(100% - 22px);
+  transition: left var(--mix-ms) linear;
+}
+
+.mixlen { display: grid; gap: 4px; color: var(--muted); font-size: .9375rem; }
+.mixlen output { color: var(--text); font-weight: 600; font-variant-numeric: tabular-nums; }
+
+input[type="range"] { accent-color: var(--now); height: 28px; }
+
+/* ---------- queue ---------- */
+.queue { grid-area: queue; }
+.queue h2 { margin: 0 0 8px; font-size: 1.0625rem; font-weight: 600; }
+.queue h2 span { color: var(--muted); font-weight: 400; }
+.queue ol { list-style: none; margin: 0; padding: 0; }
+.queue li button {
+  width: 100%; display: grid; grid-template-columns: 64px 1fr; gap: 12px; align-items: center;
+  padding: 8px; border: 0; border-radius: var(--radius-sm); background: none; text-align: left;
+}
+.queue li button > span { min-width: 0; }
+.queue li button:hover { background: var(--surface); }
+.queue img { width: 64px; height: 36px; object-fit: cover; border-radius: 6px; background: var(--surface); }
+.queue .t { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue .c { display: block; color: var(--muted); font-size: .8125rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue li.is-now .t { color: var(--now); font-weight: 600; }
+.queue li.is-next .t { color: var(--next); }
+.queue li.is-broken { opacity: .45; text-decoration: line-through; }
+
+/* ---------- toast ---------- */
+.toast {
+  position: fixed; left: 50%; bottom: calc(20px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius-sm);
+  padding: 10px 16px; max-width: calc(100% - 32px);
+}
+
+/* ---------- desktop: player stays, queue scrolls ---------- */
+@media (min-width: 880px) {
+  .app {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas: "loader loader" "notice notice" "player queue";
+    column-gap: 40px;
+  }
+  .player { position: sticky; top: 20px; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fader.mixing .knob { transition: none; }
+  .play.is-loading { animation: none; }
+}

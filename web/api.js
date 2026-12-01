@@ -1,0 +1,72 @@
+// Finding the audio server and talking to it.
+
+export class ServerOffline extends Error {
+  constructor(message = "server offline") {
+    super(message);
+    this.name = "ServerOffline";
+  }
+}
+
+/** "#k=<key>&g=<gistId>" → {key, gist} or null. */
+export function parseShareHash(hash) {
+  const p = new URLSearchParams(String(hash || "").replace(/^#/, ""));
+  const key = p.get("k");
+  const gist = p.get("g");
+  return key && gist ? { key, gist } : null;
+}
+
+const timeout = (ms) => (typeof AbortSignal !== "undefined" && AbortSignal.timeout ? AbortSignal.timeout(ms) : undefined);
+
+/** Read the current tunnel URL from the gist and check the server answers. */
+export async function discoverServer(gistId, fetchFn = fetch) {
+  let url;
+  try {
+    const res = await fetchFn(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+      cache: "no-store", signal: timeout(8000),
+    });
+    if (!res.ok) throw new Error(`gist ${res.status}`);
+    const gist = await res.json();
+    url = JSON.parse(gist.files["server.json"].content).url;
+    if (typeof url !== "string" || !/^https:\/\//.test(url)) throw new Error("bad url in gist");
+  } catch (e) {
+    throw new ServerOffline(`อ่านที่อยู่เซิร์ฟเวอร์ไม่ได้: ${e.message}`);
+  }
+  url = url.replace(/\/+$/, "");
+  await checkHealth(url, fetchFn);
+  return url;
+}
+
+export async function checkHealth(baseUrl, fetchFn = fetch) {
+  try {
+    const res = await fetchFn(`${baseUrl}/api/health`, { cache: "no-store", signal: timeout(5000) });
+    if (!res.ok) throw new Error(`health ${res.status}`);
+  } catch (e) {
+    throw new ServerOffline(`เซิร์ฟเวอร์ไม่ตอบ: ${e.message}`);
+  }
+}
+
+export function createApi(baseUrl, key, fetchFn = (...a) => fetch(...a)) {
+  const k = encodeURIComponent(key);
+  async function getJson(path) {
+    let res;
+    try {
+      res = await fetchFn(`${baseUrl}${path}${path.includes("?") ? "&" : "?"}key=${k}`);
+    } catch (e) {
+      throw new ServerOffline(e.message);
+    }
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(body.error || `http_${res.status}`);
+    return body;
+  }
+  return {
+    async playlist(url) {
+      return (await getJson(`/api/playlist?url=${encodeURIComponent(url)}`)).tracks;
+    },
+    trackUrl(id) {
+      return `${baseUrl}/api/track/${id}?key=${k}`;
+    },
+    info(id) {
+      return getJson(`/api/track/${id}/info`);
+    },
+  };
+}

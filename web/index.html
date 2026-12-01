@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1b1426">
+<title>มิกซ์ต่อ — เล่นเพลย์ลิสต์ YouTube แบบต่อเพลงเนียน</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Anuphan:wght@400;500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main class="app">
+  <form class="loader" id="loader">
+    <label for="url" class="sr-only">ลิงก์เพลย์ลิสต์ YouTube</label>
+    <input id="url" name="url" type="url" inputmode="url" autocomplete="off"
+           placeholder="วางลิงก์เพลย์ลิสต์ YouTube" required>
+    <button type="submit" id="loadBtn">โหลด</button>
+  </form>
+
+  <p class="notice" id="notice" hidden></p>
+
+  <section class="player" id="player" aria-label="กำลังเล่น">
+    <div class="cover" id="cover" aria-hidden="true"></div>
+    <div class="now">
+      <h1 id="title">ยังไม่มีเพลง</h1>
+      <p id="channel">วางลิงก์ด้านบนแล้วกดโหลด</p>
+    </div>
+
+    <div class="progress">
+      <input type="range" id="seek" min="0" max="100" step="0.1" value="0" aria-label="ตำแหน่งเพลง" disabled>
+      <div class="times"><span id="pos">0:00</span><span id="dur">0:00</span></div>
+    </div>
+
+    <div class="controls">
+      <button class="icon" id="shuffle" aria-pressed="false" aria-label="สุ่มลำดับ" title="สุ่มลำดับ">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3h5v5M4 20 21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>
+      </button>
+      <button class="icon" id="prev" aria-label="เพลงก่อนหน้า" title="เพลงก่อนหน้า">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M19 20 9 12l10-8v16ZM5 19V5"/></svg>
+      </button>
+      <button class="play" id="play" aria-label="เล่น" disabled>
+        <svg class="i-play" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4v16l13-8L7 4Z"/></svg>
+        <svg class="i-pause" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h3v16H7zM14 4h3v16h-3z"/></svg>
+      </button>
+      <button class="icon" id="next" aria-label="มิกซ์ไปเพลงถัดไป" title="มิกซ์ไปเพลงถัดไป">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m5 4 10 8-10 8V4ZM19 5v14"/></svg>
+      </button>
+      <span class="icon-spacer" aria-hidden="true"></span>
+    </div>
+
+    <div class="fader" id="fader" aria-live="polite">
+      <span class="side now-side" id="faderNow">—</span>
+      <div class="rail"><span class="knob" id="knob"></span></div>
+      <span class="side next-side" id="faderNext">—</span>
+    </div>
+
+    <label class="mixlen">
+      <span>ช่วงมิกซ์ <output id="fadeOut">8</output> วินาที</span>
+      <input type="range" id="fade" min="0" max="12" step="1" value="8">
+    </label>
+  </section>
+
+  <section class="queue" aria-label="คิวเพลง">
+    <h2>คิว <span id="count"></span></h2>
+    <ol id="list"></ol>
+  </section>
+</main>
+<div class="toast" id="toast" role="status" hidden></div>
+<script type="module" src="app.js"></script>
+</body>
+</html>

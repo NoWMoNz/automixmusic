@@ -31,7 +31,12 @@ export class Player extends EventTarget {
   async play() {
     this.#ensureContext();
     const d = this.activeDeck;
-    if (!d.track || d.track !== this.queue.current()) this.#load(d, this.queue.current());
+    if (!d.track || d.track !== this.queue.current()) {
+      const started = this.#hardStart(); // its audio.play() runs synchronously inside the tap
+      this.#unlockIdle();
+      this.ctx?.resume();
+      return started;
+    }
     const p = d.audio.play(); // call synchronously inside the tap (iOS)
     if (this.mix) this.mix.inc.audio.play();
     this.#unlockIdle();
@@ -76,6 +81,16 @@ export class Player extends EventTarget {
   }
 
   setFade(sec) { this.fadeSec = sec; }
+
+  /** Replace the queue (new playlist). Stops playback; call play() from a tap afterwards. */
+  setQueue(queue) {
+    if (this.mix) this.#finishMix();
+    for (const d of this.decks) { d.audio.pause(); this.#load(d, null); }
+    this.queue = queue;
+    this.active = 0;
+    this.unlocked = false;
+    this.#announce();
+  }
 
   /** Call after the queue's order changed (e.g. shuffle) so the preloaded next track is right. */
   queueChanged() {
@@ -144,7 +159,7 @@ export class Player extends EventTarget {
   #prefetch(force = false) {
     const nxt = this.queue.peekNext();
     const idle = this.idleDeck;
-    if (force || idle.track !== nxt) this.#load(idle, nxt);
+    if (force || idle.track !== nxt || idle.failed) this.#load(idle, nxt);
   }
 
   #setGain(deck, value) {
@@ -168,8 +183,10 @@ export class Player extends EventTarget {
       if (d.info) this.#setGain(d, gainFor(d.info.loudness));
     };
     d.audio.addEventListener("loadedmetadata", startAt, { once: true });
+    const infoGain = () => { if (d.info && !this.mix && d === this.activeDeck) this.#setGain(d, gainFor(d.info.loudness)); };
+    this.api.info(d.track.id).then(infoGain, () => {});
     try { await d.audio.play(); } catch (e) { this.#emit("error", { track: d.track, message: String(e) }); }
-    this.#prefetch(true);
+    this.#prefetch();
   }
 
   #onTime(deck) {
@@ -235,6 +252,7 @@ export class Player extends EventTarget {
     this.mix = { out, inc, len, inStart };
     this.queue.next();
     this.active = inc.n;
+    this.#emit("mix", { len, from: out.track, to: inc.track });
     this.#announce();
 
     if (!this.ctx) { inc.audio.play(); out.audio.pause(); this.mix = null; return; }
@@ -267,6 +285,7 @@ export class Player extends EventTarget {
       m.out.shelf.gain.setValueAtTime(0, now);
     }
     this.#prefetch(true);
+    this.#emit("mixend", {});
     this.#emitState();
   }
 

@@ -1,0 +1,70 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parseShareHash, discoverServer, createApi, ServerOffline } from "../api.js";
+
+test("parseShareHash reads key and gist", () =>
+  assert.deepEqual(parseShareHash("#k=abc&g=123"), { key: "abc", gist: "123" }));
+test("parseShareHash tolerates missing #", () =>
+  assert.deepEqual(parseShareHash("k=abc&g=123"), { key: "abc", gist: "123" }));
+test("parseShareHash null when key missing", () => assert.equal(parseShareHash("#g=123"), null));
+test("parseShareHash null when gist missing", () => assert.equal(parseShareHash("#k=abc"), null));
+test("parseShareHash null when empty", () => assert.equal(parseShareHash(""), null));
+
+const SERVER = "https://abc-def.trycloudflare.com";
+
+function fakeFetch({ gistOk = true, healthOk = true, gistContent } = {}) {
+  const calls = [];
+  const f = async (url, opts) => {
+    calls.push(url);
+    if (url.startsWith("https://api.github.com/gists/")) {
+      if (!gistOk) return { ok: false, status: 404, json: async () => ({}) };
+      return {
+        ok: true, status: 200,
+        json: async () => ({ files: { "server.json": { content: gistContent ?? JSON.stringify({ url: SERVER, updated: "x" }) } } }),
+      };
+    }
+    if (url === `${SERVER}/api/health`) {
+      if (!healthOk) throw new TypeError("Failed to fetch");
+      return { ok: true, status: 200, json: async () => ({ ok: true }) };
+    }
+    throw new Error(`unexpected ${url}`);
+  };
+  f.calls = calls;
+  return f;
+}
+
+test("discoverServer returns url from gist when healthy", async () => {
+  const f = fakeFetch();
+  assert.equal(await discoverServer("123", f), SERVER);
+  assert.equal(f.calls[0], "https://api.github.com/gists/123");
+});
+
+test("discoverServer throws ServerOffline when health fails", async () => {
+  await assert.rejects(discoverServer("123", fakeFetch({ healthOk: false })), ServerOffline);
+});
+
+test("discoverServer throws ServerOffline when gist unreadable", async () => {
+  await assert.rejects(discoverServer("123", fakeFetch({ gistOk: false })), ServerOffline);
+});
+
+test("discoverServer throws ServerOffline on bad gist content", async () => {
+  await assert.rejects(discoverServer("123", fakeFetch({ gistContent: "nope" })), ServerOffline);
+});
+
+test("createApi builds track url with key", () => {
+  const api = createApi(SERVER, "k y");
+  assert.equal(api.trackUrl("dQw4w9WgXcQ"), `${SERVER}/api/track/dQw4w9WgXcQ?key=k%20y`);
+});
+
+test("createApi.playlist calls endpoint and returns tracks", async () => {
+  const seen = [];
+  const f = async (url) => { seen.push(url); return { ok: true, status: 200, json: async () => ({ tracks: [{ id: "a" }] }) }; };
+  const api = createApi(SERVER, "k", f);
+  assert.deepEqual(await api.playlist("https://youtu.be/x"), [{ id: "a" }]);
+  assert.equal(seen[0], `${SERVER}/api/playlist?url=https%3A%2F%2Fyoutu.be%2Fx&key=k`);
+});
+
+test("createApi.playlist throws with server error code", async () => {
+  const f = async () => ({ ok: false, status: 400, json: async () => ({ error: "bad_url" }) });
+  await assert.rejects(createApi(SERVER, "k", f).playlist("x"), /bad_url/);
+});
