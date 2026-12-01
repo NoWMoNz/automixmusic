@@ -50,7 +50,13 @@ def _default_extractor(url: str) -> dict:
 
 
 def _ydl_base_opts() -> dict:
-    return {"quiet": True, "no_warnings": True, "noprogress": True, "js_runtimes": {"node": {}}}
+    from . import analyze
+
+    opts = {"quiet": True, "no_warnings": True, "noprogress": True, "js_runtimes": {"node": {}}}
+    ffmpeg = analyze.find_ffmpeg()
+    if ffmpeg:
+        opts["ffmpeg_location"] = str(Path(ffmpeg).parent)
+    return opts
 
 
 def download_audio(video_id: str, dest: Path, ydl_factory=None) -> None:

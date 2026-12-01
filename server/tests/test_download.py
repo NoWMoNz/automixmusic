@@ -37,6 +37,14 @@ def test_download_audio_uses_node_runtime_and_format(tmp_path):
     assert "node" in FakeYDL.seen_opts["js_runtimes"]
 
 
+def test_download_audio_passes_ffmpeg_location(tmp_path, monkeypatch):
+    from app import analyze
+
+    monkeypatch.setattr(analyze, "find_ffmpeg", lambda: r"C:\ff\bin\ffmpeg.exe")
+    download_audio("aaaaaaaaaaa", tmp_path / "x.part", ydl_factory=FakeYDL)
+    assert FakeYDL.seen_opts["ffmpeg_location"] == r"C:\ff\bin"
+
+
 def test_download_audio_raises_when_nothing_written(tmp_path):
     class NoopYDL(FakeYDL):
         def download(self, urls):

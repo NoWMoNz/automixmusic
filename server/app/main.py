@@ -9,7 +9,7 @@ from starlette.middleware.cors import CORSMiddleware
 from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
-from . import youtube
+from . import analyze, youtube
 from .cache import TrackCache
 from .config import Config
 
@@ -85,12 +85,21 @@ async def track(request):
     return FileResponse(path, media_type="audio/mp4", headers={"Cache-Control": "private, max-age=86400"})
 
 
+async def track_info(request):
+    path, err = await _ensure_track(request)
+    if err:
+        return err
+    info = await run_in_threadpool(request.app.state.analyzer, path)
+    return JSONResponse(info)
+
+
 def create_app(config: Config, *, extractor=None, downloader=None, analyzer=None) -> Starlette:
     routes = [
         Route("/api/health", health),
         Route("/api/ping", ping),
         Route("/api/playlist", playlist),
         Route("/api/track/{video_id}", track),
+        Route("/api/track/{video_id}/info", track_info),
     ]
     middleware = [
         Middleware(
@@ -105,5 +114,6 @@ def create_app(config: Config, *, extractor=None, downloader=None, analyzer=None
     app = Starlette(routes=routes, middleware=middleware)
     app.state.config = config
     app.state.extractor = extractor
+    app.state.analyzer = analyzer or analyze.analyze
     app.state.cache = TrackCache(config.cache_dir, config.cache_max_bytes, downloader or youtube.download_audio)
     return app
