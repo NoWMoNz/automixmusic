@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="th">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ทดลองหน้าจอล็อก</title>
+<style>
+  body { font: 16px/1.45 system-ui, sans-serif; margin: 16px; background: #1b1426; color: #f3ecff; }
+  button { font: inherit; width: 100%; padding: 14px; margin: 6px 0; border: 0; border-radius: 10px; background: #ffb547; color: #1b1426; font-weight: 600; }
+  button.secondary { background: #3a2e50; color: #f3ecff; }
+  #log { font: 12px/1.35 ui-monospace, monospace; white-space: pre-wrap; background: #000; padding: 8px; border-radius: 8px; margin-top: 12px; }
+  p { color: #b6a8cc; }
+</style>
+</head>
+<body>
+<h3>ทดลองหน้าจอล็อก</h3>
+<p>ทำทีละแบบ: กดปุ่ม → ได้ยินเพลง → ล็อกจอ → แคปหน้าจอล็อก → ปลดล็อก → กด "รีเซ็ต" (หรือรีโหลด) → แบบถัดไป</p>
+<button id="a">A · เล่นแบบธรรมดา</button>
+<button id="b">B · เล่นผ่าน Web Audio (แบบที่ใช้อยู่)</button>
+<button id="c">C · Web Audio + ตัวแทนเสียงเงียบ</button>
+<button id="reset" class="secondary">รีเซ็ต (รีโหลดหน้า)</button>
+<div id="log"></div>
+<script type="module" src="lab.js?v=1"></script>
+</body>
+</html>
