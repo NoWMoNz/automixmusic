@@ -1,7 +1,7 @@
 // Diagnostics overlay for real devices. Enable by adding "&debug=1" to the share link.
 // Shows both decks, what the lock screen was told, and an event log that survives screen lock.
 
-export const VERSION = "2026-12-01.5";
+export const VERSION = "2026-12-01.6";
 
 export function installDebug(getPlayer) {
   const log = [];
@@ -69,6 +69,10 @@ export function installDebug(getPlayer) {
 
   setInterval(() => {
     const p = getPlayer();
+    if (p?.ctx && !hooked.has(p.ctx)) {
+      hooked.add(p.ctx);
+      p.ctx.addEventListener("statechange", () => push(`ctx ${p.ctx.state}`));
+    }
     if (p) {
       for (const d of p.decks) {
         if (hooked.has(d.audio)) continue;

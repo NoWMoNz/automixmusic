@@ -14,8 +14,9 @@ class FakeCtx {
   createGain() { return { gain: new FakeParam(1), connect: (n) => n }; }
   createBiquadFilter() { return { type: "", frequency: new FakeParam(0), gain: new FakeParam(0), connect: (n) => n }; }
   createMediaElementSource() { return { connect: (n) => n }; }
-  resume() { return Promise.resolve(); }
+  resume() { callOrder.push("ctx.resume"); return Promise.resolve(); }
 }
+const callOrder = [];
 class FakeAudio extends EventTarget {
   static playError = null;
   constructor() {
@@ -28,6 +29,7 @@ class FakeAudio extends EventTarget {
   load() {}
   play() {
     this.playLog.push({ muted: this.muted, src: this.src });
+    if (!this.muted) callOrder.push("audio.play");
     if (FakeAudio.playError) { this.paused = true; return Promise.reject(FakeAudio.playError); }
     this.paused = false;
     return Promise.resolve();
@@ -205,6 +207,26 @@ test("lock screen follows the incoming track after a mix", async () => {
   p.mix.inc.audio.duration = 190;
   p.mix.inc.audio.fire("playing");
   assert.equal(fakeSession.metadata?.title, "B");
+});
+
+// iOS binds the lock screen to whichever starts last: the audio element must start after the AudioContext.
+test("first play resumes the AudioContext before starting the audio element", async () => {
+  callOrder.length = 0;
+  const p = new Player({ api: makeApi(), queue: new Queue(TR) });
+  await p.play();
+  const first = callOrder.indexOf("ctx.resume");
+  assert.ok(first >= 0, "ctx resumed");
+  assert.ok(first < callOrder.indexOf("audio.play"), callOrder.join(" → "));
+  assert.equal(callOrder.lastIndexOf("ctx.resume") < callOrder.lastIndexOf("audio.play"), true, callOrder.join(" → "));
+});
+
+test("resume after pause resumes the AudioContext before the audio element", async () => {
+  const { p } = await playing(makeApi());
+  p.pause();
+  callOrder.length = 0;
+  await p.play();
+  assert.ok(callOrder.indexOf("ctx.resume") >= 0, "ctx resumed");
+  assert.ok(callOrder.lastIndexOf("ctx.resume") < callOrder.lastIndexOf("audio.play"), callOrder.join(" → "));
 });
 
 test("lock screen buttons are (re)registered once audio actually starts", async () => {

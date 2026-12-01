@@ -1,7 +1,7 @@
 // Lock-screen experiment: which playback setup lets iOS show our Media Session metadata?
 //   A: plain <audio>          B: <audio> → MediaElementSource → AudioContext (what the player does)
 //   C: B + a plain <audio> "carrier" looping silence, which is what the lock screen should bind to
-import { parseShareHash, discoverServer, createApi } from "./api.js?v=5";
+import { parseShareHash, discoverServer, createApi } from "./api.js?v=6";
 
 const TRACK = { id: "dQw4w9WgXcQ", title: "Never Gonna Give You Up", artist: "Rick Astley" };
 const logEl = document.getElementById("log");

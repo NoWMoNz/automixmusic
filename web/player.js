@@ -30,18 +30,20 @@ export class Player extends EventTarget {
 
   async play() {
     this.#ensureContext();
+    // Resume the AudioContext BEFORE starting the <audio> element: iOS binds the lock screen
+    // to whatever started last, and only the element passes lock-screen buttons to our
+    // handlers (bound to the context, "pause" just muted it while the song ran on).
+    this.ctx?.resume();
     const d = this.activeDeck;
     if (!d.track || d.track !== this.queue.current()) {
       const started = this.#hardStart(); // its audio.play() runs synchronously inside the tap
       this.#unlockIdle();
-      this.ctx?.resume();
       return started;
     }
     const track = d.track;
     const p = d.audio.play(); // call synchronously inside the tap (iOS)
     if (this.mix) this.mix.inc.audio.play();
     this.#unlockIdle();
-    this.ctx?.resume();
     try { await p; } catch (e) { this.#playFailed(track, e); }
     this.#prefetch();
   }
