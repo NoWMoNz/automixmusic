@@ -1,3 +1,5 @@
 starlette
 uvicorn
 yt-dlp[default]
+numpy
+librosa

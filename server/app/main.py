@@ -94,13 +94,22 @@ async def track_info(request):
     return JSONResponse(info)
 
 
-def create_app(config: Config, *, extractor=None, downloader=None, analyzer=None, web_dir=None) -> Starlette:
+async def track_dj(request):
+    path, err = await _ensure_track(request)
+    if err:
+        return err
+    return JSONResponse(await run_in_threadpool(request.app.state.dj_analyzer, path))
+
+
+def create_app(config: Config, *, extractor=None, downloader=None, analyzer=None, dj_analyzer=None,
+               web_dir=None) -> Starlette:
     routes = [
         Route("/api/health", health),
         Route("/api/ping", ping),
         Route("/api/playlist", playlist),
         Route("/api/track/{video_id}", track),
         Route("/api/track/{video_id}/info", track_info),
+        Route("/api/track/{video_id}/dj", track_dj),
     ]
     if web_dir is not None:
         # Dev/testing only: serve the static web app from the same origin.
@@ -119,5 +128,6 @@ def create_app(config: Config, *, extractor=None, downloader=None, analyzer=None
     app.state.config = config
     app.state.extractor = extractor
     app.state.analyzer = analyzer or analyze.analyze
+    app.state.dj_analyzer = dj_analyzer or analyze.dj_analysis
     app.state.cache = TrackCache(config.cache_dir, config.cache_max_bytes, downloader or youtube.download_audio)
     return app

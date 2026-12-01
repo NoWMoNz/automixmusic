@@ -8,12 +8,30 @@ import shutil
 import subprocess
 from pathlib import Path
 
+from . import dj
+
 log = logging.getLogger("automix")
 
 _I_RE = re.compile(r"Integrated loudness:\s*\n\s*I:\s*(-?[\d.]+)\s*LUFS")
 _DUR_RE = re.compile(r"Duration:\s*(\d+):(\d+):([\d.]+)")
 _SIL_RE = re.compile(r"silence_(start|end):\s*(-?[\d.]+)")
 EDGE = 0.05
+
+
+def dj_analysis(path: Path) -> dict:
+    """Tempo / beat grid / downbeat / key for a cached track, stored as <id>.dj.json.
+    Slow (~5 s), so it has its own endpoint; failures aren't cached so they retry later."""
+    path = Path(path)
+    sidecar = path.with_name(path.stem + ".dj.json")
+    if sidecar.exists():
+        try:
+            return json.loads(sidecar.read_text(encoding="utf-8"))
+        except ValueError:
+            pass
+    info = dj.analyze_file(path, find_ffmpeg())
+    if info.get("bpm") is not None:
+        sidecar.write_text(json.dumps(info), encoding="utf-8")
+    return info
 
 
 def find_ffmpeg() -> str | None:

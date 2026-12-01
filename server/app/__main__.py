@@ -2,6 +2,7 @@
 import argparse
 import logging
 import os
+import threading
 from pathlib import Path
 
 import uvicorn
@@ -20,7 +21,16 @@ def main() -> None:
     config = load_config(Path(args.config))
     web_dir = ROOT.parent / "web" if os.environ.get("AUTOMIX_SERVE_WEB") == "1" else None
     app = create_app(config, web_dir=web_dir)
+    threading.Thread(target=_warm_dj, daemon=True).start()
     uvicorn.run(app, host="127.0.0.1", port=config.port, log_level="warning")
+
+
+def _warm_dj() -> None:
+    try:
+        from . import dj
+        dj.warm_up()
+    except Exception:
+        logging.getLogger("automix").exception("dj warm-up failed")
 
 
 if __name__ == "__main__":

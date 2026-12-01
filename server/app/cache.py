@@ -52,4 +52,5 @@ class TrackCache:
             except OSError:
                 continue  # still being streamed (Windows locks it); try again next time
             p.with_suffix(".json").unlink(missing_ok=True)
+            p.with_name(p.stem + ".dj.json").unlink(missing_ok=True)
             total -= size
