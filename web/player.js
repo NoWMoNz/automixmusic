@@ -1,0 +1,314 @@
+// Two-deck player: <audio> → MediaElementSource → low-shelf → gain → speakers.
+// Crossfades are scheduled on the audio thread (AudioParam automation) and
+// driven by media events, which keep firing while the phone is locked.
+
+import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo } from "./mixer.js";
+
+const SHELF_HZ = 200;
+const SHELF_CUT_DB = -12;
+const MANUAL_FADE = 3;
+
+export class Player extends EventTarget {
+  constructor({ api, queue, fadeSec = 8 }) {
+    super();
+    this.api = api;
+    this.queue = queue;
+    this.fadeSec = fadeSec;
+    this.ctx = null;
+    this.decks = [this.#makeDeck(0), this.#makeDeck(1)];
+    this.active = 0;
+    this.mix = null; // { out, inc, len, inStart }
+    this.unlocked = false;
+    this.#setupMediaSession();
+  }
+
+  get activeDeck() { return this.decks[this.active]; }
+  get idleDeck() { return this.decks[1 - this.active]; }
+  get playing() { return !this.activeDeck.audio.paused; }
+
+  // ---------- public API ----------
+
+  async play() {
+    this.#ensureContext();
+    const d = this.activeDeck;
+    if (!d.track || d.track !== this.queue.current()) this.#load(d, this.queue.current());
+    const p = d.audio.play(); // call synchronously inside the tap (iOS)
+    if (this.mix) this.mix.inc.audio.play();
+    this.#unlockIdle();
+    this.ctx?.resume();
+    try { await p; } catch (e) { this.#emit("error", { track: d.track, message: String(e) }); }
+    this.#prefetch();
+  }
+
+  pause() {
+    if (this.mix) this.#finishMix();
+    for (const d of this.decks) d.audio.pause();
+  }
+
+  async next(fadeSec = MANUAL_FADE) {
+    if (!this.queue.peekNext()) return;
+    if (this.playing && !this.mix && this.idleDeck.track === this.queue.peekNext() && !this.idleDeck.failed) {
+      this.#startMix(fadeSec);
+    } else {
+      if (this.mix) this.#finishMix();
+      this.queue.next();
+      await this.#hardStart();
+    }
+  }
+
+  async prev() {
+    if (this.activeDeck.audio.currentTime > 3 || !this.queue.prev()) {
+      this.seek(this.activeDeck.info?.start ?? 0);
+      return;
+    }
+    await this.#hardStart();
+  }
+
+  async jump(i) {
+    this.queue.jump(i);
+    await this.#hardStart();
+  }
+
+  seek(sec) {
+    if (this.mix) this.#finishMix();
+    const a = this.activeDeck.audio;
+    if (Number.isFinite(sec)) a.currentTime = Math.max(0, Math.min(sec, (a.duration || sec) - 0.25));
+  }
+
+  setFade(sec) { this.fadeSec = sec; }
+
+  /** Call after the queue's order changed (e.g. shuffle) so the preloaded next track is right. */
+  queueChanged() {
+    if (!this.mix) this.#prefetch(true);
+  }
+
+  // ---------- internals ----------
+
+  #makeDeck(n) {
+    const audio = new Audio();
+    audio.crossOrigin = "anonymous";
+    audio.preload = "auto";
+    audio.setAttribute("playsinline", "");
+    const deck = { n, audio, gain: null, shelf: null, track: null, info: null, failed: false };
+    audio.addEventListener("timeupdate", () => this.#onTime(deck));
+    audio.addEventListener("ended", () => this.#onEnded(deck));
+    audio.addEventListener("error", () => this.#onError(deck));
+    audio.addEventListener("loadedmetadata", () => {
+      if (deck.info) deck.info = normalizeInfo(deck.info, audio.duration);
+    });
+    for (const ev of ["playing", "pause", "waiting"]) {
+      audio.addEventListener(ev, () => { if (deck === this.activeDeck) this.#emitState(); });
+    }
+    return deck;
+  }
+
+  #ensureContext() {
+    if (this.ctx) return;
+    if (navigator.audioSession) navigator.audioSession.type = "playback";
+    this.ctx = new (window.AudioContext || window.webkitAudioContext)();
+    for (const d of this.decks) {
+      d.shelf = this.ctx.createBiquadFilter();
+      d.shelf.type = "lowshelf";
+      d.shelf.frequency.value = SHELF_HZ;
+      d.shelf.gain.value = 0;
+      d.gain = this.ctx.createGain();
+      d.gain.gain.value = d === this.activeDeck ? 1 : 0;
+      this.ctx.createMediaElementSource(d.audio).connect(d.shelf).connect(d.gain).connect(this.ctx.destination);
+    }
+  }
+
+  #unlockIdle() {
+    // iOS only lets an element play later if it was first played inside a tap.
+    if (this.unlocked) return;
+    this.unlocked = true;
+    const idle = this.idleDeck;
+    if (!idle.track && this.queue.peekNext()) this.#load(idle, this.queue.peekNext());
+    if (!idle.audio.src) return;
+    idle.gain && (idle.gain.gain.value = 0);
+    idle.audio.play().then(() => { if (!this.mix) idle.audio.pause(); }).catch(() => {});
+  }
+
+  #load(deck, track) {
+    deck.track = track;
+    deck.info = null;
+    deck.failed = false;
+    if (!track) { deck.audio.removeAttribute("src"); deck.audio.load(); return; }
+    deck.audio.src = this.api.trackUrl(track.id);
+    deck.audio.load();
+    this.api.info(track.id).then(
+      (info) => { if (deck.track === track) deck.info = normalizeInfo(info, deck.audio.duration || 0); },
+      () => { if (deck.track === track) deck.info = normalizeInfo(null, deck.audio.duration || 0); },
+    );
+  }
+
+  #prefetch(force = false) {
+    const nxt = this.queue.peekNext();
+    const idle = this.idleDeck;
+    if (force || idle.track !== nxt) this.#load(idle, nxt);
+  }
+
+  #setGain(deck, value) {
+    if (!deck.gain) return;
+    const g = deck.gain.gain;
+    g.cancelScheduledValues(this.ctx.currentTime);
+    g.setValueAtTime(value, this.ctx.currentTime);
+  }
+
+  async #hardStart() {
+    this.#ensureContext();
+    for (const d of this.decks) d.audio.pause();
+    const d = this.activeDeck;
+    this.#load(d, this.queue.current());
+    this.#setGain(d, 1);
+    if (d.shelf) d.shelf.gain.value = 0;
+    this.#setGain(this.idleDeck, 0);
+    this.#announce();
+    const startAt = () => {
+      if (d.info?.start) d.audio.currentTime = d.info.start;
+      if (d.info) this.#setGain(d, gainFor(d.info.loudness));
+    };
+    d.audio.addEventListener("loadedmetadata", startAt, { once: true });
+    try { await d.audio.play(); } catch (e) { this.#emit("error", { track: d.track, message: String(e) }); }
+    this.#prefetch(true);
+  }
+
+  #onTime(deck) {
+    if (deck === this.activeDeck && !this.mix) {
+      const a = deck.audio;
+      this.#emit("time", { pos: a.currentTime, dur: deck.info?.duration || a.duration || 0 });
+      this.#updatePosition();
+      const info = deck.info && deck.info.end > 0 ? deck.info : null;
+      if (info && this.fadeSec > 0 && a.currentTime >= mixStartAt(info, this.fadeSec)) {
+        this.#autoAdvance();
+      } else if (info && this.fadeSec === 0 && a.currentTime >= info.end) {
+        this.#autoAdvance();
+      }
+    } else if (this.mix && deck === this.mix.inc) {
+      const m = this.mix;
+      this.#emit("time", { pos: deck.audio.currentTime, dur: deck.info?.duration || deck.audio.duration || 0 });
+      if (deck.audio.currentTime >= m.inStart + m.len) this.#finishMix();
+    }
+  }
+
+  #onEnded(deck) {
+    if (this.mix && deck === this.mix.out) { this.#finishMix(); return; }
+    if (deck === this.activeDeck && !this.mix) {
+      if (this.queue.peekNext()) { this.queue.next(); this.#hardStart(); }
+      else this.#emitState();
+    }
+  }
+
+  #onError(deck) {
+    if (!deck.track) return;
+    deck.failed = true;
+    this.#emit("error", { track: deck.track, message: "โหลดเพลงไม่ได้" });
+    if (deck === this.activeDeck && !this.mix) {
+      if (this.queue.next()) this.#hardStart();
+    }
+  }
+
+  #autoAdvance() {
+    const idle = this.idleDeck;
+    if (!this.queue.peekNext()) return; // last track: let it play out
+    if (idle.failed) {
+      // Skip the broken track and preload the one after it.
+      this.queue.next();
+      const skipTo = this.queue.peekNext();
+      this.queue.prev();
+      this.queue.tracks.splice(this.queue.index + 1, 1);
+      this.#load(idle, skipTo);
+      return;
+    }
+    if (idle.track !== this.queue.peekNext()) { this.#prefetch(); return; }
+    if (idle.audio.readyState < 2) return; // not buffered yet; try again on next timeupdate
+    this.#startMix(this.fadeSec);
+  }
+
+  #startMix(fadeSec) {
+    const out = this.activeDeck;
+    const inc = this.idleDeck;
+    const outInfo = out.info ?? normalizeInfo(null, out.audio.duration || 0);
+    const remaining = Math.max(0.1, (outInfo.end || out.audio.duration) - out.audio.currentTime);
+    const len = Math.max(0.05, Math.min(mixLength(fadeSec, outInfo.end - outInfo.start), remaining));
+    const inStart = inc.info?.start ?? 0;
+    inc.audio.currentTime = inStart;
+    this.mix = { out, inc, len, inStart };
+    this.queue.next();
+    this.active = inc.n;
+    this.#announce();
+
+    if (!this.ctx) { inc.audio.play(); out.audio.pause(); this.mix = null; return; }
+    const now = this.ctx.currentTime;
+    const { fadeOut, fadeIn } = equalPowerCurves(64);
+    const gOut = out.gain.gain.value || 1;
+    const gIn = gainFor(inc.info?.loudness ?? null);
+    out.gain.gain.cancelScheduledValues(now);
+    inc.gain.gain.cancelScheduledValues(now);
+    out.gain.gain.setValueCurveAtTime(fadeOut.map((v) => v * gOut), now, len);
+    inc.gain.gain.setValueCurveAtTime(fadeIn.map((v) => v * gIn), now, len);
+    inc.shelf.gain.setValueAtTime(0, now);
+    out.shelf.gain.setValueAtTime(0, now);
+    out.shelf.gain.linearRampToValueAtTime(SHELF_CUT_DB, now + len);
+    inc.audio.play().catch((e) => this.#emit("error", { track: inc.track, message: String(e) }));
+  }
+
+  #finishMix() {
+    const m = this.mix;
+    if (!m) return;
+    this.mix = null;
+    m.out.audio.pause();
+    if (this.ctx) {
+      const now = this.ctx.currentTime;
+      m.out.gain.gain.cancelScheduledValues(now);
+      m.out.gain.gain.setValueAtTime(0, now);
+      m.inc.gain.gain.cancelScheduledValues(now);
+      m.inc.gain.gain.setValueAtTime(gainFor(m.inc.info?.loudness ?? null), now);
+      m.out.shelf.gain.cancelScheduledValues(now);
+      m.out.shelf.gain.setValueAtTime(0, now);
+    }
+    this.#prefetch(true);
+    this.#emitState();
+  }
+
+  #announce() {
+    const t = this.queue.current();
+    this.#emit("track", t);
+    if ("mediaSession" in navigator && t) {
+      navigator.mediaSession.metadata = new MediaMetadata({
+        title: t.title, artist: t.channel,
+        artwork: [{ src: t.thumbnail, sizes: "320x180", type: "image/jpeg" }],
+      });
+    }
+  }
+
+  #updatePosition() {
+    const a = this.activeDeck.audio;
+    if (!("mediaSession" in navigator) || !navigator.mediaSession.setPositionState) return;
+    if (!(a.duration > 0) || !Number.isFinite(a.duration)) return;
+    try {
+      navigator.mediaSession.setPositionState({ duration: a.duration, position: Math.min(a.currentTime, a.duration), playbackRate: 1 });
+    } catch { /* ignore */ }
+  }
+
+  #setupMediaSession() {
+    if (!("mediaSession" in navigator)) return;
+    const ms = navigator.mediaSession;
+    const set = (a, f) => { try { ms.setActionHandler(a, f); } catch { /* unsupported */ } };
+    set("play", () => this.play());
+    set("pause", () => this.pause());
+    set("nexttrack", () => this.next());
+    set("previoustrack", () => this.prev());
+    set("seekto", (e) => this.seek(e.seekTime));
+  }
+
+  #emitState() {
+    const a = this.activeDeck.audio;
+    const state = a.paused ? "paused" : a.readyState < 3 ? "loading" : "playing";
+    if ("mediaSession" in navigator) navigator.mediaSession.playbackState = a.paused ? "paused" : "playing";
+    this.#emit("state", state);
+  }
+
+  #emit(type, detail) {
+    this.dispatchEvent(new CustomEvent(type, { detail }));
+  }
+}
