@@ -1,0 +1,9 @@
+{
+  "key": "CHANGE-ME",
+  "allowed_origins": ["https://YOUR-GITHUB-USERNAME.github.io"],
+  "cache_dir": "cache",
+  "cache_max_bytes": 2147483648,
+  "port": 8787,
+  "github_token": "",
+  "gist_id": ""
+}
