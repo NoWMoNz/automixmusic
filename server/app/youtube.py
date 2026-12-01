@@ -6,7 +6,8 @@ VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 LIST_ID_RE = re.compile(r"^[A-Za-z0-9_-]{2,64}$")
 YT_HOSTS = {"youtube.com", "www.youtube.com", "m.youtube.com", "music.youtube.com"}
 UNAVAILABLE_TITLES = {"[Private video]", "[Deleted video]"}
-AUDIO_FORMAT = "bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"
+MIX_MAX_TRACKS = 200  # YouTube Mixes are near-endless
+AUDIO_FORMAT ="bestaudio[ext=m4a]/bestaudio[acodec^=mp4a]/bestaudio"
 
 
 def parse_youtube_url(url: str) -> tuple[str | None, str | None]:
@@ -99,7 +100,12 @@ def _to_track(e: dict) -> dict:
 def fetch_playlist(url: str, extractor=None) -> list[dict]:
     extractor = extractor or _default_extractor
     list_id, video_id = parse_youtube_url(url)
-    if list_id:
+    is_mix = bool(list_id and list_id.startswith("RD"))
+    if is_mix:
+        # YouTube Mixes ("RD…") are unviewable as /playlist; they only open from a watch page.
+        seed = video_id or list_id[2:13]
+        target = f"https://www.youtube.com/watch?v={seed}&list={list_id}"
+    elif list_id:
         target = f"https://www.youtube.com/playlist?list={list_id}"
     else:
         target = f"https://www.youtube.com/watch?v={video_id}"
@@ -112,4 +118,4 @@ def fetch_playlist(url: str, extractor=None) -> list[dict]:
         if e.get("title") in UNAVAILABLE_TITLES:
             continue
         tracks.append(_to_track(e))
-    return tracks
+    return tracks[:MIX_MAX_TRACKS] if is_mix else tracks

@@ -58,6 +58,30 @@ def test_fetch_playlist_drops_private_and_deleted():
     assert calls == [f"https://www.youtube.com/playlist?list={PL}"]
 
 
+def test_fetch_playlist_youtube_mix_uses_watch_url():
+    calls = []
+
+    def extractor(url):
+        calls.append(url)
+        return {"entries": [entry("aaaaaaaaaaa", "A")]}
+
+    fetch_playlist("https://youtube.com/playlist?list=RDdWROnKelkzk&playnext=1&si=x", extractor)
+    assert calls == ["https://www.youtube.com/watch?v=dWROnKelkzk&list=RDdWROnKelkzk"]
+
+
+def test_fetch_playlist_youtube_mix_prefers_given_video():
+    calls = []
+    fetch_playlist(f"https://www.youtube.com/watch?v={VID}&list=RDMMxyz123",
+                   lambda u: calls.append(u) or {"entries": []})
+    assert calls == [f"https://www.youtube.com/watch?v={VID}&list=RDMMxyz123"]
+
+
+def test_fetch_playlist_youtube_mix_is_capped():
+    many = {"entries": [entry(f"{i:011d}", f"t{i}") for i in range(500)]}
+    tracks = fetch_playlist("https://www.youtube.com/playlist?list=RDdWROnKelkzk", lambda u: many)
+    assert len(tracks) == 200
+
+
 def test_fetch_playlist_single_video():
     def extractor(url):
         assert url == f"https://www.youtube.com/watch?v={VID}"
