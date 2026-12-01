@@ -44,9 +44,39 @@ def parse_youtube_url(url: str) -> tuple[str | None, str | None]:
 def _default_extractor(url: str) -> dict:
     import yt_dlp
 
-    opts = {"extract_flat": "in_playlist", "quiet": True, "no_warnings": True, "skip_download": True}
+    opts = {**_ydl_base_opts(), "extract_flat": "in_playlist", "skip_download": True}
     with yt_dlp.YoutubeDL(opts) as ydl:
         return ydl.extract_info(url, download=False)
+
+
+def _ydl_base_opts() -> dict:
+    return {"quiet": True, "no_warnings": True, "noprogress": True, "js_runtimes": {"node": {}}}
+
+
+def download_audio(video_id: str, dest: Path, ydl_factory=None) -> None:
+    """Download the best iOS-playable audio stream of video_id to exactly `dest`."""
+    if ydl_factory is None:
+        from yt_dlp import YoutubeDL as ydl_factory
+
+    dest = Path(dest)
+    stem = dest.parent / f"{video_id}.dl"
+    opts = {
+        **_ydl_base_opts(),
+        "format": AUDIO_FORMAT,
+        "outtmpl": str(stem) + ".%(ext)s",
+        "noplaylist": True,
+        "overwrites": True,
+    }
+    try:
+        with ydl_factory(opts) as ydl:
+            ydl.download([f"https://www.youtube.com/watch?v={video_id}"])
+        produced = [p for p in dest.parent.glob(stem.name + ".*") if p.suffix != ".part"]
+        if not produced:
+            raise RuntimeError(f"download produced no file for {video_id}")
+        produced[0].replace(dest)
+    finally:
+        for p in dest.parent.glob(stem.name + ".*"):
+            p.unlink(missing_ok=True)
 
 
 def _to_track(e: dict) -> dict:

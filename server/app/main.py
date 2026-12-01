@@ -6,10 +6,11 @@ from starlette.applications import Starlette
 from starlette.concurrency import run_in_threadpool
 from starlette.middleware import Middleware
 from starlette.middleware.cors import CORSMiddleware
-from starlette.responses import JSONResponse
+from starlette.responses import FileResponse, JSONResponse
 from starlette.routing import Route
 
 from . import youtube
+from .cache import TrackCache
 from .config import Config
 
 log = logging.getLogger("automix")
@@ -65,11 +66,31 @@ async def playlist(request):
     return JSONResponse({"tracks": tracks})
 
 
+async def _ensure_track(request):
+    """Return (path, None) or (None, error_response)."""
+    video_id = request.path_params["video_id"]
+    if not youtube.VIDEO_ID_RE.match(video_id):
+        return None, JSONResponse({"error": "bad_id"}, status_code=400)
+    try:
+        return await request.app.state.cache.ensure(video_id), None
+    except Exception:
+        log.exception("download failed: %s", video_id)
+        return None, JSONResponse({"error": "download_failed"}, status_code=502)
+
+
+async def track(request):
+    path, err = await _ensure_track(request)
+    if err:
+        return err
+    return FileResponse(path, media_type="audio/mp4", headers={"Cache-Control": "private, max-age=86400"})
+
+
 def create_app(config: Config, *, extractor=None, downloader=None, analyzer=None) -> Starlette:
     routes = [
         Route("/api/health", health),
         Route("/api/ping", ping),
         Route("/api/playlist", playlist),
+        Route("/api/track/{video_id}", track),
     ]
     middleware = [
         Middleware(
@@ -84,4 +105,5 @@ def create_app(config: Config, *, extractor=None, downloader=None, analyzer=None
     app = Starlette(routes=routes, middleware=middleware)
     app.state.config = config
     app.state.extractor = extractor
+    app.state.cache = TrackCache(config.cache_dir, config.cache_max_bytes, downloader or youtube.download_audio)
     return app
