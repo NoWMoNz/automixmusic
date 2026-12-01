@@ -132,8 +132,10 @@ export class Player extends EventTarget {
     audio.addEventListener("loadedmetadata", () => {
       if (deck.info) deck.info = normalizeInfo(deck.info, audio.duration);
     });
+    // Any deck: Safari sets the lock screen to "paused" when ANY element pauses (seen on device
+    // when the idle deck paused after its unlock), so always re-derive it from the active deck.
     for (const ev of ["playing", "pause", "waiting"]) {
-      audio.addEventListener(ev, () => { if (deck === this.activeDeck) this.#emitState(); });
+      audio.addEventListener(ev, () => this.#emitState());
     }
     // iOS binds the lock screen when audio starts and ignores metadata and button handlers
     // registered before that (verified on device): re-register them once this deck really plays.
@@ -241,6 +243,7 @@ export class Player extends EventTarget {
       const a = deck.audio;
       this.#emit("time", { pos: a.currentTime, dur: deck.info?.duration || a.duration || 0 });
       this.#updatePosition();
+      this.#syncLockScreenState();
       const info = deck.info && deck.info.end > 0 ? deck.info : null;
       if (info && this.fadeSec > 0 && a.currentTime >= mixStartAt(info, this.fadeSec)) {
         this.#autoAdvance();
@@ -379,8 +382,15 @@ export class Player extends EventTarget {
   #emitState() {
     const a = this.activeDeck.audio;
     const state = a.paused ? "paused" : a.readyState < 3 ? "loading" : "playing";
-    if ("mediaSession" in navigator) navigator.mediaSession.playbackState = a.paused ? "paused" : "playing";
+    this.#syncLockScreenState();
     this.#emit("state", state);
+  }
+
+  /** Keep the lock screen's play/pause in line with the active deck (Safari may overwrite it). */
+  #syncLockScreenState() {
+    if (!("mediaSession" in navigator)) return;
+    const want = this.activeDeck.audio.paused ? "paused" : "playing";
+    if (navigator.mediaSession.playbackState !== want) navigator.mediaSession.playbackState = want;
   }
 
   #emit(type, detail) {

@@ -236,6 +236,31 @@ test("resume after pause resumes the AudioContext before the audio element", asy
   assert.ok(callOrder.lastIndexOf("ctx.resume") < callOrder.lastIndexOf("audio.play"), callOrder.join(" → "));
 });
 
+// On device, Safari flipped playbackState to "paused" when the idle deck paused after its
+// silent unlock, while the active deck kept playing (lock screen showed ▶ during playback).
+test("idle deck pausing does not leave the lock screen saying paused", async () => {
+  const { p } = await playing(makeApi());
+  fakeSession.playbackState = "paused"; // what Safari did
+  p.idleDeck.audio.fire("pause");
+  assert.equal(fakeSession.playbackState, "playing");
+});
+
+test("lock screen state is re-asserted while the active deck plays", async () => {
+  const { p } = await playing(makeApi());
+  fakeSession.playbackState = "paused";
+  p.activeDeck.audio.duration = 200;
+  p.activeDeck.audio.currentTime = 10;
+  p.activeDeck.audio.fire("timeupdate");
+  assert.equal(fakeSession.playbackState, "playing");
+});
+
+test("lock screen says paused when the user pauses", async () => {
+  const { p } = await playing(makeApi());
+  p.pause();
+  p.activeDeck.audio.fire("pause");
+  assert.equal(fakeSession.playbackState, "paused");
+});
+
 test("lock screen buttons are (re)registered once audio actually starts", async () => {
   const { p } = await playing(makeApi());
   fakeSession.handlers = {};
