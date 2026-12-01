@@ -37,11 +37,12 @@ export class Player extends EventTarget {
       this.ctx?.resume();
       return started;
     }
+    const track = d.track;
     const p = d.audio.play(); // call synchronously inside the tap (iOS)
     if (this.mix) this.mix.inc.audio.play();
     this.#unlockIdle();
     this.ctx?.resume();
-    try { await p; } catch (e) { this.#emit("error", { track: d.track, message: String(e) }); }
+    try { await p; } catch (e) { this.#playFailed(track, e); }
     this.#prefetch();
   }
 
@@ -62,6 +63,7 @@ export class Player extends EventTarget {
   }
 
   async prev() {
+    if (this.mix) this.#finishMix();
     if (this.activeDeck.audio.currentTime > 3 || !this.queue.prev()) {
       this.seek(this.activeDeck.info?.start ?? 0);
       return;
@@ -70,6 +72,7 @@ export class Player extends EventTarget {
   }
 
   async jump(i) {
+    if (this.mix) this.#finishMix();
     this.queue.jump(i);
     await this.#hardStart();
   }
@@ -82,9 +85,16 @@ export class Player extends EventTarget {
 
   setFade(sec) { this.fadeSec = sec; }
 
+  /** Point at a (possibly new) server, e.g. after reconnecting to a new tunnel URL. */
+  setApi(api) {
+    this.api = api;
+    for (const d of this.decks) { if (d.audio.paused) this.#load(d, null); }
+  }
+
   /** Replace the queue (new playlist). Stops playback; call play() from a tap afterwards. */
-  setQueue(queue) {
+  setQueue(queue, api = this.api) {
     if (this.mix) this.#finishMix();
+    this.api = api;
     for (const d of this.decks) { d.audio.pause(); this.#load(d, null); }
     this.queue = queue;
     this.active = 0;
@@ -150,10 +160,29 @@ export class Player extends EventTarget {
     if (!track) { deck.audio.removeAttribute("src"); deck.audio.load(); return; }
     deck.audio.src = this.api.trackUrl(track.id);
     deck.audio.load();
-    this.api.info(track.id).then(
-      (info) => { if (deck.track === track) deck.info = normalizeInfo(info, deck.audio.duration || 0); },
-      () => { if (deck.track === track) deck.info = normalizeInfo(null, deck.audio.duration || 0); },
-    );
+    const apply = (info) => {
+      if (deck.track !== track) return;
+      deck.info = normalizeInfo(info, deck.audio.duration || 0);
+      // Hard-started (active, not mixing) deck: skip leading silence and match loudness now.
+      if (deck === this.activeDeck && !this.mix) {
+        if (deck.info.start > 0 && deck.audio.currentTime < 0.5) deck.audio.currentTime = deck.info.start;
+        this.#setGain(deck, gainFor(deck.info.loudness));
+      }
+    };
+    this.api.info(track.id).then(apply, () => apply(null));
+  }
+
+  /** play() failed: AbortError just means it was interrupted by a newer action. */
+  #playFailed(track, e) {
+    if (e?.name === "AbortError") return;
+    this.#emit("error", { track, message: String(e) });
+  }
+
+  #goOffline() {
+    if (this.mix) this.#finishMix();
+    for (const d of this.decks) { d.audio.pause(); d.track = null; d.failed = false; }
+    this.#emit("offline", {});
+    this.#emitState();
   }
 
   #prefetch(force = false) {
@@ -178,14 +207,8 @@ export class Player extends EventTarget {
     if (d.shelf) d.shelf.gain.value = 0;
     this.#setGain(this.idleDeck, 0);
     this.#announce();
-    const startAt = () => {
-      if (d.info?.start) d.audio.currentTime = d.info.start;
-      if (d.info) this.#setGain(d, gainFor(d.info.loudness));
-    };
-    d.audio.addEventListener("loadedmetadata", startAt, { once: true });
-    const infoGain = () => { if (d.info && !this.mix && d === this.activeDeck) this.#setGain(d, gainFor(d.info.loudness)); };
-    this.api.info(d.track.id).then(infoGain, () => {});
-    try { await d.audio.play(); } catch (e) { this.#emit("error", { track: d.track, message: String(e) }); }
+    const track = d.track;
+    try { await d.audio.play(); } catch (e) { this.#playFailed(track, e); }
     this.#prefetch();
   }
 
@@ -209,16 +232,21 @@ export class Player extends EventTarget {
 
   #onEnded(deck) {
     if (this.mix && deck === this.mix.out) { this.#finishMix(); return; }
+    if (this.mix && deck === this.mix.inc) this.#finishMix(); // incoming was shorter than the mix
     if (deck === this.activeDeck && !this.mix) {
       if (this.queue.peekNext()) { this.queue.next(); this.#hardStart(); }
       else this.#emitState();
     }
   }
 
-  #onError(deck) {
-    if (!deck.track) return;
+  async #onError(deck) {
+    const track = deck.track;
+    if (!track) return;
+    // A dead server looks like a broken track; check before skipping anything.
+    try { await this.api.health(); } catch { this.#goOffline(); return; }
+    if (deck.track !== track) return;
     deck.failed = true;
-    this.#emit("error", { track: deck.track, message: "โหลดเพลงไม่ได้" });
+    this.#emit("error", { track, message: "โหลดเพลงไม่ได้" });
     if (deck === this.activeDeck && !this.mix) {
       if (this.queue.next()) this.#hardStart();
     }
@@ -246,8 +274,9 @@ export class Player extends EventTarget {
     const inc = this.idleDeck;
     const outInfo = out.info ?? normalizeInfo(null, out.audio.duration || 0);
     const remaining = Math.max(0.1, (outInfo.end || out.audio.duration) - out.audio.currentTime);
-    const len = Math.max(0.05, Math.min(mixLength(fadeSec, outInfo.end - outInfo.start), remaining));
     const inStart = inc.info?.start ?? 0;
+    const inLen = inc.info?.end > 0 ? mixLength(fadeSec, inc.info.end - inStart) : Infinity;
+    const len = Math.max(0.05, Math.min(mixLength(fadeSec, outInfo.end - outInfo.start), remaining, inLen));
     inc.audio.currentTime = inStart;
     this.mix = { out, inc, len, inStart };
     this.queue.next();

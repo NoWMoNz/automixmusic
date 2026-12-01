@@ -10,8 +10,15 @@ if (-not (Test-Path 'config.json')) {
     exit 1
 }
 
+function Invoke-Quietly([scriptblock]$Block) {
+    # PS 5.1 + 'Stop' turns any native stderr line into a terminating error;
+    # an update warning or no internet must never stop the server from starting.
+    $ErrorActionPreference = 'Continue'
+    try { & $Block 2>&1 | Out-Null } catch { }
+}
+
 Write-Host 'อัปเดต yt-dlp…' -ForegroundColor Cyan
-& $py -m pip install -q --upgrade "yt-dlp[default]" 2>$null
+Invoke-Quietly { & $py -m pip install -q --disable-pip-version-check --upgrade "yt-dlp[default]" }
 
 Write-Host 'เปิดเซิร์ฟเวอร์…' -ForegroundColor Cyan
 $server = Start-Process -FilePath $py -ArgumentList '-m', 'app' -NoNewWindow -PassThru

@@ -54,11 +54,18 @@ export function createApi(baseUrl, key, fetchFn = (...a) => fetch(...a)) {
     } catch (e) {
       throw new ServerOffline(e.message);
     }
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(body.error || `http_${res.status}`);
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      // A non-JSON 5xx comes from Cloudflare, not our server: the tunnel/server is gone.
+      if (!body?.error && res.status >= 500) throw new ServerOffline(`http_${res.status}`);
+      throw new Error(body?.error || `http_${res.status}`);
+    }
     return body;
   }
   return {
+    health() {
+      return checkHealth(baseUrl, fetchFn);
+    },
     async playlist(url) {
       return (await getJson(`/api/playlist?url=${encodeURIComponent(url)}`)).tracks;
     },

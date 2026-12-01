@@ -47,6 +47,9 @@ class TrackCache:
             if p == keep:
                 continue
             size = p.stat().st_size
-            p.unlink(missing_ok=True)
+            try:
+                p.unlink(missing_ok=True)
+            except OSError:
+                continue  # still being streamed (Windows locks it); try again next time
             p.with_suffix(".json").unlink(missing_ok=True)
             total -= size

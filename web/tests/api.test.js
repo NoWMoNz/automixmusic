@@ -64,6 +64,28 @@ test("createApi.playlist calls endpoint and returns tracks", async () => {
   assert.equal(seen[0], `${SERVER}/api/playlist?url=https%3A%2F%2Fyoutu.be%2Fx&key=k`);
 });
 
+test("createApi: Cloudflare 530 (tunnel gone) is ServerOffline", async () => {
+  const f = async () => ({ ok: false, status: 530, json: async () => { throw new SyntaxError("html"); } });
+  await assert.rejects(createApi(SERVER, "k", f).playlist("x"), ServerOffline);
+});
+
+test("createApi: our own 502 with JSON error is not offline", async () => {
+  const f = async () => ({ ok: false, status: 502, json: async () => ({ error: "youtube_failed" }) });
+  await assert.rejects(createApi(SERVER, "k", f).playlist("x"), (e) => !(e instanceof ServerOffline) && e.message === "youtube_failed");
+});
+
+test("createApi: wrong key surfaces 'unauthorized'", async () => {
+  const f = async () => ({ ok: false, status: 401, json: async () => ({ error: "unauthorized" }) });
+  await assert.rejects(createApi(SERVER, "k", f).playlist("x"), /unauthorized/);
+});
+
+test("createApi.health resolves when healthy and throws ServerOffline when not", async () => {
+  const ok = async () => ({ ok: true, status: 200, json: async () => ({ ok: true }) });
+  await createApi(SERVER, "k", ok).health();
+  const bad = async () => { throw new TypeError("Failed to fetch"); };
+  await assert.rejects(createApi(SERVER, "k", bad).health(), ServerOffline);
+});
+
 test("createApi.playlist throws with server error code", async () => {
   const f = async () => ({ ok: false, status: 400, json: async () => ({ error: "bad_url" }) });
   await assert.rejects(createApi(SERVER, "k", f).playlist("x"), /bad_url/);

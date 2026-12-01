@@ -63,13 +63,25 @@ async function connect() {
     }
   } catch (e) {
     if (e instanceof ServerOffline) {
-      notice("เซิร์ฟเวอร์ยังไม่เปิด ให้เจ้าของเปิดคอมแล้วกด start.bat ก่อน", () => boot());
+      showOffline();
       return false;
     }
     throw e;
   }
   notice(null);
   return true;
+}
+
+const OFFLINE_MSG = "เซิร์ฟเวอร์ยังไม่เปิด ให้เจ้าของเปิดคอมแล้วกด start.bat ก่อน";
+
+function showOffline() {
+  notice(OFFLINE_MSG, () => (player ? reconnect() : boot()));
+}
+
+async function reconnect() {
+  if (!(await connect())) return;
+  player.setApi(api);
+  toast("เชื่อมต่อแล้ว กดเล่นต่อได้เลย");
 }
 
 // ---------- rendering ----------
@@ -130,7 +142,7 @@ async function loadPlaylist(url, { startId = "" } = {}) {
     if (startIndex > 0) q.jump(startIndex);
     if (state.shuffle) q.setShuffle(true);
     broken.clear();
-    if (!player) createPlayer(q); else player.setQueue(q);
+    if (!player) createPlayer(q); else player.setQueue(q, api);
     state.lastUrl = url;
     save();
     $("play").disabled = false;
@@ -139,7 +151,8 @@ async function loadPlaylist(url, { startId = "" } = {}) {
     renderQueue();
     toast(`โหลดแล้ว ${tracks.length} เพลง กดปุ่มเล่นได้เลย`);
   } catch (e) {
-    if (e instanceof ServerOffline) notice("เซิร์ฟเวอร์ยังไม่เปิด ให้เจ้าของเปิดคอมแล้วกด start.bat ก่อน", () => boot());
+    if (e instanceof ServerOffline) showOffline();
+    else if (e.message === "unauthorized") notice("รหัสในลิงก์ไม่ถูกต้อง ขอลิงก์ใหม่จากเจ้าของเว็บ");
     else if (e.message === "bad_url") toast("ลิงก์นี้ไม่ใช่ลิงก์ YouTube");
     else toast("ดึงเพลย์ลิสต์จาก YouTube ไม่ได้ ลองใหม่อีกครั้ง");
   } finally {
@@ -166,6 +179,7 @@ function createPlayer(q) {
     $("dur").textContent = fmt(dur);
   });
   player.addEventListener("state", (e) => renderPlayState(e.detail));
+  player.addEventListener("offline", () => showOffline());
   player.addEventListener("error", (e) => {
     if (e.detail.track) broken.add(e.detail.track.id);
     toast(`ข้ามเพลงที่เล่นไม่ได้: ${e.detail.track?.title ?? ""}`);

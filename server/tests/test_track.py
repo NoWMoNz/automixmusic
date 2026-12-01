@@ -64,6 +64,24 @@ def test_eviction_never_removes_just_ensured_file(tmp_path):
     assert p.exists()
 
 
+def test_locked_old_file_does_not_fail_new_download(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    cache = TrackCache(tmp_path, 1500, FakeDownloader())
+    asyncio.run(cache.ensure(A))
+    time.sleep(0.02)
+    real_unlink = Path.unlink
+
+    def unlink(self, missing_ok=False):
+        if self.name == f"{A}.m4a":
+            raise PermissionError("file in use (being streamed)")
+        return real_unlink(self, missing_ok=missing_ok)
+
+    monkeypatch.setattr(Path, "unlink", unlink)
+    p = asyncio.run(cache.ensure(B))
+    assert p.exists()
+
+
 def test_failed_download_leaves_no_file(tmp_path):
     cache = TrackCache(tmp_path, 10_000, FakeDownloader(fail=True))
     try:
