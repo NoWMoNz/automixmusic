@@ -47,6 +47,7 @@ export async function checkHealth(baseUrl, fetchFn = fetch) {
 
 export function createApi(baseUrl, key, fetchFn = (...a) => fetch(...a)) {
   const k = encodeURIComponent(key);
+  const infoCache = new Map();
   async function getJson(path) {
     let res;
     try {
@@ -73,7 +74,14 @@ export function createApi(baseUrl, key, fetchFn = (...a) => fetch(...a)) {
       return `${baseUrl}/api/track/${id}?key=${k}`;
     },
     info(id) {
-      return getJson(`/api/track/${id}/info`);
+      // One request per track: the server downloads + analyses on first ask, so
+      // duplicate asks would only queue behind it (failures are not cached).
+      if (!infoCache.has(id)) {
+        const p = getJson(`/api/track/${id}/info`);
+        infoCache.set(id, p);
+        p.catch(() => infoCache.delete(id));
+      }
+      return infoCache.get(id);
     },
   };
 }

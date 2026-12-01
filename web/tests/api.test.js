@@ -86,6 +86,25 @@ test("createApi.health resolves when healthy and throws ServerOffline when not",
   await assert.rejects(createApi(SERVER, "k", bad).health(), ServerOffline);
 });
 
+test("createApi.info asks the server once per track", async () => {
+  let calls = 0;
+  const f = async () => { calls++; return { ok: true, status: 200, json: async () => ({ loudness: -9, start: 0, end: 100, duration: 100 }) }; };
+  const api = createApi(SERVER, "k", f);
+  const [a, b] = await Promise.all([api.info("x"), api.info("x")]);
+  await api.info("x");
+  assert.equal(calls, 1);
+  assert.deepEqual(a, b);
+});
+
+test("createApi.info retries after a failure", async () => {
+  let calls = 0;
+  const f = async () => { calls++; if (calls === 1) throw new TypeError("net"); return { ok: true, status: 200, json: async () => ({ duration: 1 }) }; };
+  const api = createApi(SERVER, "k", f);
+  await assert.rejects(api.info("x"));
+  assert.deepEqual(await api.info("x"), { duration: 1 });
+  assert.equal(calls, 2);
+});
+
 test("createApi.playlist throws with server error code", async () => {
   const f = async () => ({ ok: false, status: 400, json: async () => ({ error: "bad_url" }) });
   await assert.rejects(createApi(SERVER, "k", f).playlist("x"), /bad_url/);

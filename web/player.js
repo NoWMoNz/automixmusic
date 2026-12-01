@@ -20,6 +20,7 @@ export class Player extends EventTarget {
     this.mix = null; // { out, inc, len, inStart }
     this.unlocked = false;
     this.#setupMediaSession();
+    this.#warm();
   }
 
   get activeDeck() { return this.decks[this.active]; }
@@ -102,6 +103,14 @@ export class Player extends EventTarget {
     this.active = 0;
     this.unlocked = false;
     this.#announce();
+    this.#warm();
+  }
+
+  /** Ask the server to fetch the first tracks now, so pressing play doesn't wait for YouTube. */
+  #warm() {
+    for (const t of [this.queue.current(), this.queue.peekNext()]) {
+      if (t) this.api.info(t.id).catch(() => {});
+    }
   }
 
   /** Call after the queue's order changed (e.g. shuffle) so the preloaded next track is right. */

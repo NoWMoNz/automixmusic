@@ -54,11 +54,18 @@ const flush = () => new Promise((r) => setImmediate(r));
 const TR = ["a", "b", "c", "d"].map((id) => ({ id, title: id.toUpperCase(), channel: "", thumbnail: "" }));
 
 function makeApi(infos = {}, { healthy = true, prefix = "u" } = {}) {
-  const calls = [];
+  const calls = []; // one entry per server request (info is cached per track, like api.js)
+  const cache = new Map();
   return {
     calls,
     trackUrl: (id) => `${prefix}/${id}`,
-    info: (id) => { calls.push(id); return Promise.resolve(infos[id] ?? { loudness: -14, start: 0, end: 200, duration: 200 }); },
+    info: (id) => {
+      if (!cache.has(id)) {
+        calls.push(id);
+        cache.set(id, Promise.resolve(infos[id] ?? { loudness: -14, start: 0, end: 200, duration: 200 }));
+      }
+      return cache.get(id);
+    },
     health: () => (healthy ? Promise.resolve() : Promise.reject(new Error("down"))),
   };
 }
@@ -243,6 +250,15 @@ test("lock screen next/previous buttons are wired", async () => {
   for (const a of ["play", "pause", "nexttrack", "previoustrack", "seekto"]) {
     assert.equal(typeof fakeSession.handlers[a], "function", a);
   }
+});
+
+// ---------- start faster: warm the first tracks as soon as a playlist is set ----------
+test("setting a queue starts preparing the first two tracks before play", async () => {
+  const api = makeApi();
+  const p = new Player({ api, queue: new Queue([]) });
+  api.calls.length = 0;
+  p.setQueue(new Queue(TR), api);
+  assert.deepEqual(api.calls.slice().sort(), ["a", "b"]);
 });
 
 // ---------- new api on reconnect (review #3) ----------
