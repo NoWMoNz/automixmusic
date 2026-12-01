@@ -1,0 +1,8 @@
+server/.venv/
+server/cache/
+server/config.json
+__pycache__/
+*.pyc
+*.log
+.superpowers/
+.pytest_cache/
