@@ -1,15 +1,18 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=17";
-import { Queue } from "./queue.js?v=17";
-import { Player } from "./player.js?v=17";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=18";
+import { Queue } from "./queue.js?v=18";
+import { Player } from "./player.js?v=18";
+import { Slider } from "./slider.js?v=18";
+import { Sheet } from "./sheet.js?v=18";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=17");
+  const { installDebug } = await import("./debug.js?v=18");
   installDebug(() => player);
 }
 
 const $ = (id) => document.getElementById(id);
 const STORE = "automix:v1";
+const SHARE_STORE = "automix:share";
 const MODES = ["automix", "crossfade", "off"];
 const REPEATS = ["off", "all", "one"];
 const saved = (() => { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } })();
@@ -28,21 +31,16 @@ const save = () => localStorage.setItem(STORE, JSON.stringify(state));
 
 let api = null;
 let player = null;
-let seeking = false;
 const broken = new Set();
+const EASE = "cubic-bezier(.32, .72, 0, 1)"; // iOS's own curve: quick start, long soft landing
+const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const anim = (el, frames, opts) => (reduceMotion.matches ? null : el.animate(frames, { easing: EASE, ...opts }));
 
 // ---------- helpers ----------
 function fmt(sec) {
   if (!Number.isFinite(sec) || sec < 0) sec = 0;
   const m = Math.floor(sec / 60), s = Math.floor(sec % 60);
   return `${m}:${String(s).padStart(2, "0")}`;
-}
-
-// Paint the filled part of a range slider (WebKit has no ::-progress).
-function fill(input) {
-  const min = +input.min || 0, max = +input.max || 100;
-  const p = ((+input.value - min) / (max - min || 1)) * 100;
-  input.style.setProperty("--p", `${Math.min(100, Math.max(0, p))}%`);
 }
 
 let toastTimer;
@@ -68,10 +66,9 @@ function notice(msg, retry) {
   n.hidden = false;
 }
 
-function openSheet(id) {
-  const d = $(id);
-  if (!d.open) d.showModal();
-}
+const sheets = {};
+const openSheet = (id) => sheets[id].open();
+const closeSheet = (id) => sheets[id].close();
 
 // ---------- finding the server ----------
 async function connect() {
@@ -83,7 +80,9 @@ async function connect() {
       await checkHealth(location.origin);
       api = createApi(location.origin, hash.get("k"));
     } else {
-      const share = parseShareHash(location.hash);
+      let share = parseShareHash(location.hash);
+      if (share) localStorage.setItem(SHARE_STORE, location.hash);
+      else share = parseShareHash(localStorage.getItem(SHARE_STORE) || "");
       if (!share) {
         notice("ลิงก์นี้ไม่มีรหัสเข้าใช้ ขอลิงก์เต็มจากเจ้าของเว็บ (ลิงก์ที่มี #k=… ต่อท้าย)");
         return false;
@@ -131,16 +130,50 @@ function hiResArt(track) {
   return artCache.get(track.id);
 }
 
+/** Cross-fade a new picture in over the old one (cover, and the drifting backdrop). */
+function swapLayer(box, url, make, duration) {
+  if ((box.lastElementChild?.dataset.url ?? "") === url) return;
+  const layer = make();
+  layer.dataset.url = url;
+  const show = () => {
+    if (box.lastElementChild?.dataset.url === url) return;
+    box.append(layer);
+    const old = [...box.children].slice(0, -1);
+    const a = anim(layer, [{ opacity: 0 }, { opacity: 1 }], { duration, easing: "ease-in-out" });
+    const done = () => old.forEach((o) => o.remove());
+    if (a) a.finished.then(done, done); else done();
+  };
+  if (!url) { show(); return; }
+  const img = new Image(); // wait until it's loaded, so it fades in instead of popping
+  img.onload = img.onerror = show;
+  img.src = url;
+}
+
 function showArt(url) {
   const css = url ? `url("${url}")` : "";
-  $("cover").style.backgroundImage = css;
+  swapLayer($("cover"), url, () => {
+    const d = document.createElement("div");
+    d.className = "art";
+    d.style.backgroundImage = css;
+    return d;
+  }, 450);
   $("miniCover").style.backgroundImage = css;
-  $("backdrop").style.setProperty("--art", css || "none");
+  swapLayer($("backdrop"), url, () => {
+    const g = document.createElement("div");
+    g.className = "bd";
+    g.style.setProperty("--art", css || "none");
+    g.append(...Array.from({ length: 3 }, () => document.createElement("i")));
+    return g;
+  }, 1200);
 }
 
 // ---------- rendering ----------
 function renderNow(track) {
-  $("title").textContent = track ? track.title : "ยังไม่มีเพลง";
+  const title = track ? track.title : "ยังไม่มีเพลง";
+  if ($("title").textContent !== title) {
+    anim($("nowText"), [{ opacity: 0, transform: "translateY(8px)" }, { opacity: 1, transform: "none" }], { duration: 420 });
+  }
+  $("title").textContent = title;
   $("channel").textContent = track ? track.channel : "เปิดเพลย์ลิสต์ YouTube เพื่อเริ่มฟัง";
   document.title = track ? `${track.title} — มิกซ์ต่อ` : "มิกซ์ต่อ";
   if (!track) { showArt(""); return; }
@@ -230,9 +263,9 @@ async function loadPlaylist(url, { startId = "" } = {}) {
     if (!player) createPlayer(q); else player.setQueue(q, api);
     state.lastUrl = url;
     save();
-    $("loaderSheet").close();
+    closeSheet("loaderSheet");
     $("play").disabled = false;
-    $("seek").disabled = false;
+    seek.setDisabled(false);
     renderNow(q.current());
     renderQueue();
     toast(`โหลดแล้ว ${tracks.length} เพลง กดเล่นได้เลย`);
@@ -255,16 +288,6 @@ function createPlayer(q) {
     state.trackId = e.detail?.id || "";
     save();
   });
-  player.addEventListener("time", (e) => {
-    const { pos, dur } = e.detail;
-    if (!seeking) {
-      $("seek").max = String(dur || 100);
-      $("seek").value = String(pos);
-      fill($("seek"));
-    }
-    $("pos").textContent = fmt(pos);
-    $("dur").textContent = `-${fmt(dur - pos)}`;
-  });
   player.addEventListener("state", (e) => renderPlayState(e.detail));
   player.addEventListener("offline", () => showOffline());
   player.addEventListener("error", (e) => {
@@ -275,12 +298,63 @@ function createPlayer(q) {
   player.addEventListener("mix", (e) => {
     const badge = $("mixBadge");
     badge.textContent = e.detail.type === "cut" ? "" : state.mode === "automix" ? "AutoMix" : "ครอสเฟด";
-    badge.hidden = !badge.textContent;
+    if (badge.hidden && badge.textContent) {
+      badge.hidden = false;
+      anim(badge, [{ opacity: 0, transform: "scale(.8)" }, { opacity: 1, transform: "none" }], { duration: 380 });
+    } else badge.hidden = !badge.textContent;
   });
   player.addEventListener("mixend", () => {
     $("mixBadge").hidden = true;
     renderNow(player.queue.current());
   });
+}
+
+// ---------- progress ----------
+const seek = new Slider($("seek"), { min: 0, max: 100 });
+let shownPos = "", shownLeft = "";
+function showTimes(pos, dur) {
+  const a = fmt(pos), b = `-${fmt(dur - pos)}`;
+  if (a !== shownPos) $("pos").textContent = shownPos = a;
+  if (b !== shownLeft) $("dur").textContent = shownLeft = b;
+}
+function frame() {
+  if (player && !seek.dragging) {
+    const { pos, dur } = player.position();
+    if (dur > 0) {
+      seek.setMax(dur);
+      seek.value = pos;
+      showTimes(pos, dur);
+    }
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+
+// ---------- Up Next: the artwork flies into the small cover (and back) ----------
+function toggleQueue() {
+  const app = $("app");
+  const opening = !app.classList.contains("queue-open");
+  const wide = matchMedia("(min-width: 900px)").matches;
+  const from = (opening ? $("cover") : $("miniCover")).getBoundingClientRect();
+  const textFrom = $("nowText").getBoundingClientRect();
+  app.classList.toggle("queue-open", opening);
+  $("toggleQueue").setAttribute("aria-pressed", String(opening));
+  if (opening && player) { shownIndex = -1; renderQueue(); }
+  if (wide || reduceMotion.matches) return;
+  const target = opening ? $("miniCover") : $("cover");
+  const to = target.getBoundingClientRect();
+  if (!to.width || !from.width) return;
+  const k = to.width / (target.offsetWidth || to.width); // the cover's own scale (smaller when paused)
+  const dx = from.left + from.width / 2 - (to.left + to.width / 2);
+  const dy = from.top + from.height / 2 - (to.top + to.height / 2);
+  const end = k === 1 ? "none" : `scale(${k})`;
+  target.animate([{ transform: `translate(${dx}px, ${dy}px) scale(${(from.width / to.width) * k})` }, { transform: end }],
+                 { duration: 520, easing: EASE });
+  const textTo = $("nowText").getBoundingClientRect();
+  $("nowText").animate([{ transform: `translate(${textFrom.left - textTo.left}px, ${textFrom.top - textTo.top}px)` },
+                        { transform: "none" }], { duration: 520, easing: EASE });
+  const list = opening ? $("queue") : null;
+  if (list) list.animate([{ opacity: 0, transform: "translateY(30px)" }, { opacity: 1, transform: "none" }], { duration: 480, easing: EASE });
 }
 
 // ---------- controls ----------
@@ -307,7 +381,7 @@ function wireControls() {
     $("url").value = state.lastUrl;
     openSheet("loaderSheet");
   });
-  $("loaderCancel").addEventListener("click", () => $("loaderSheet").close());
+  $("loaderCancel").addEventListener("click", () => closeSheet("loaderSheet"));
   $("loader").addEventListener("submit", (e) => {
     e.preventDefault();
     loadPlaylist($("url").value.trim());
@@ -321,31 +395,25 @@ function wireControls() {
   $("next").addEventListener("click", () => player?.next());
   $("prev").addEventListener("click", () => player?.prev());
 
-  const seek = $("seek");
-  seek.addEventListener("input", () => {
-    seeking = true;
-    fill(seek);
-    $("pos").textContent = fmt(+seek.value);
-    $("dur").textContent = `-${fmt(+seek.max - +seek.value)}`;
+  seek.setDisabled(true);
+  seek.addEventListener("start", () => $("seek").closest(".progress").classList.add("is-scrubbing"));
+  seek.addEventListener("input", () => showTimes(seek.value, seek.max));
+  seek.addEventListener("change", () => {
+    $("seek").closest(".progress").classList.remove("is-scrubbing");
+    player?.seek(seek.value);
   });
-  seek.addEventListener("change", () => { seeking = false; player?.seek(+seek.value); });
 
-  const vol = $("volume");
-  vol.value = String(state.volume);
-  fill(vol);
+  const vol = new Slider($("volume"), { min: 0, max: 1, value: state.volume });
+  vol.addEventListener("start", () => $("volume").closest(".volume").classList.add("is-active"));
+  vol.addEventListener("change", () => $("volume").closest(".volume").classList.remove("is-active"));
   vol.addEventListener("input", () => {
-    fill(vol);
-    state.volume = +vol.value;
+    state.volume = vol.value;
     player?.setVolume(state.volume);
     save();
   });
 
   // Up Next (phone): the list replaces the artwork
-  $("toggleQueue").addEventListener("click", () => {
-    const open = $("app").classList.toggle("queue-open");
-    $("toggleQueue").setAttribute("aria-pressed", String(open));
-    if (open && player) { shownIndex = -1; renderQueue(); }
-  });
+  $("toggleQueue").addEventListener("click", toggleQueue);
   $("shuffle").setAttribute("aria-pressed", String(state.shuffle));
   $("shuffle").addEventListener("click", () => {
     state.shuffle = !state.shuffle;
@@ -368,29 +436,25 @@ function wireControls() {
 
   // transitions sheet
   $("openMix").addEventListener("click", () => openSheet("mixSheet"));
-  $("mixDone").addEventListener("click", () => $("mixSheet").close());
+  $("mixDone").addEventListener("click", () => closeSheet("mixSheet"));
   for (const r of document.querySelectorAll('input[name="mode"]')) {
     r.addEventListener("change", () => r.checked && setMode(r.value));
   }
-  const fade = $("fade");
-  fade.value = String(state.fadeSec);
-  fill(fade);
+  const fade = new Slider($("fade"), { min: 1, max: 12, step: 1, value: state.fadeSec });
   $("fadeOut").textContent = String(state.fadeSec);
   fade.addEventListener("input", () => {
-    fill(fade);
-    state.fadeSec = +fade.value;
-    $("fadeOut").textContent = fade.value;
+    state.fadeSec = fade.value;
+    $("fadeOut").textContent = String(fade.value);
     player?.setFade(state.fadeSec);
     save();
   });
   renderMode();
 
-  // tapping the dimmed area closes a sheet
-  for (const d of document.querySelectorAll("dialog.sheet")) {
-    d.addEventListener("click", (e) => { if (e.target === d) d.close(); });
-  }
+  for (const d of document.querySelectorAll("dialog.sheet")) sheets[d.id] = new Sheet(d);
+  // iOS Safari only shows :active press states when the page listens for touches
+  document.addEventListener("touchstart", () => {}, { passive: true });
   document.addEventListener("keydown", (e) => {
-    if (e.target.closest("input, dialog")) return;
+    if (e.target.closest("input, dialog, [role=slider]")) return;
     if (e.code === "Space") { e.preventDefault(); $("play").click(); }
   });
 }

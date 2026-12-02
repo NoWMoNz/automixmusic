@@ -539,6 +539,28 @@ test("after a beatmatched mix the tempo glides back to normal", async () => {
   assert.equal(inc.audio.playbackRate, 1);
 });
 
+test("skip button in AutoMix: beatmatched quick mix, incoming pre-rolled onto the next beat", async () => {
+  const { p, out, ev } = await djPlaying();
+  out.audio.currentTime = 50.1;
+  out.audio.fire("timeupdate");
+  await p.next();
+  const m = ev.find(([t]) => t === "mix")[1];
+  assert.equal(m.type, "beatmatch");
+  assert.equal(m.bars, 2);
+  const inc = p.mix.inc.audio;
+  assert.ok(inc.currentTime < p.mix.inStart, "starts just before its downbeat");
+  assert.ok(Math.abs(inc.playbackRate - 128 / 124) < 1e-9);
+  assert.equal(p.queue.current().id, "b");
+});
+
+test("skip button with crossfade mode → plain short fade", async () => {
+  const { p, out, ev } = await djPlaying();
+  p.setMode("crossfade");
+  out.audio.currentTime = 50;
+  await p.next();
+  assert.equal(ev.find(([t]) => t === "mix")[1].type, "fade");
+});
+
 // ---------- start faster: warm the first tracks as soon as a playlist is set ----------
 test("setting a queue starts preparing the first two tracks before play", async () => {
   const api = makeApi();

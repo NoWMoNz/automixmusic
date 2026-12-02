@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { camelotCompatible, tempoRate, planTransition } from "../mixer.js";
+import { camelotCompatible, tempoRate, planTransition, planSkip } from "../mixer.js";
 
 const near = (a, b, eps = 1e-6) => assert.ok(Math.abs(a - b) < eps, `${a} !≈ ${b}`);
 
@@ -126,4 +126,47 @@ test("incoming track too short for the blend → shorter blend", () => {
   short.info.end = 20;
   const p = planTransition(outTrack(), short, {});
   assert.ok(p.inStart + p.len * p.rate <= 20, "blend fits inside the incoming track");
+});
+
+// ---------- skip button ----------
+test("skip in AutoMix: incoming downbeat lands on the next outgoing beat, 2 beatmatched bars", () => {
+  const out = outTrack();
+  const now = 50.1;
+  const p = planSkip(out, inTrack(), { mode: "automix", now });
+  assert.equal(p.type, "beatmatch");
+  assert.equal(p.bars, 2);
+  assert.ok(p.outStart > now && p.outStart - now <= 60 / 128 + 0.08 + 1e-9, `outStart ${p.outStart}`);
+  assert.ok(out.dj.beats.includes(p.outStart), "on an outgoing beat");
+  const pre = (p.outStart - now) * p.rate;
+  assert.ok(p.inStart - pre >= 0, "pre-roll fits before the incoming downbeat");
+  near(p.len, 2 * 240 / 128, 1e-9);
+});
+
+test("skip in AutoMix with far-apart tempos → quick filter blend from the song body", () => {
+  const inc = inTrack("8A", 95);
+  inc.dj.intro = 10;
+  const p = planSkip(outTrack(), inc, { mode: "automix", now: 50 });
+  assert.equal(p.type, "blend");
+  assert.equal(p.outStart, 50);
+  assert.equal(p.len, 3);
+  assert.ok(p.inStart >= 10 - 0.05);
+});
+
+test("skip in crossfade mode → short fade; off → cut", () => {
+  assert.equal(planSkip(outTrack(), inTrack(), { mode: "crossfade", fadeSec: 8, now: 50 }).type, "fade");
+  assert.equal(planSkip(outTrack(), inTrack(), { mode: "crossfade", fadeSec: 2, now: 50 }).len, 2);
+  assert.equal(planSkip(outTrack(), inTrack(), { mode: "off", now: 50 }).type, "cut");
+});
+
+test("skip right at the end of the outgoing track → never longer than what is left", () => {
+  const p = planSkip(outTrack("8A", 128), inTrack("8A", 95), { mode: "automix", now: 199 });
+  assert.ok(p.outStart + p.len <= 200 + 1e-9);
+});
+
+test("skip never throws away a long beatless intro: blend from the song's start instead", () => {
+  const inc = inTrack();
+  inc.dj = { ...grid(124, 13.8, 300), downbeat: 3, camelot: "9A" }; // beats only start at 13.8 s
+  const p = planSkip(outTrack(), inc, { mode: "automix", now: 50 });
+  assert.equal(p.type, "blend");
+  assert.equal(p.inStart, 0.5);
 });

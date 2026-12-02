@@ -25,6 +25,7 @@ jobs:
         run: |
           mkdir -p _site
           cp web/*.html web/*.css web/*.js _site/
+          cp -r web/icons _site/
           rm -f _site/spike.html
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5

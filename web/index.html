@@ -5,15 +5,23 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#1c1c22">
 <meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="มิกซ์ต่อ">
+<meta name="application-name" content="มิกซ์ต่อ">
+<!-- No web manifest on purpose: iOS would then open the home-screen app at the manifest's
+     start_url and drop the #k=… access key; without one it keeps the exact link that was added. -->
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32.png">
+<link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png">
 <title>มิกซ์ต่อ — เล่นเพลย์ลิสต์ YouTube แบบต่อเพลงเนียน</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Anuphan:wght@400;500;600;700&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="style.css?v=17">
+<link rel="stylesheet" href="style.css?v=18">
 </head>
 <body>
-<div class="backdrop" id="backdrop" aria-hidden="true"><i></i><i></i><i></i></div>
+<div class="backdrop" id="backdrop" aria-hidden="true"></div>
 
 <main class="app" id="app">
   <p class="notice" id="notice" hidden></p>
@@ -23,14 +31,14 @@
 
   <div class="now-row">
     <div class="mini-cover" id="miniCover" aria-hidden="true"></div>
-    <div class="now" aria-live="polite">
+    <div class="now" id="nowText" aria-live="polite">
       <h1 id="title">ยังไม่มีเพลง</h1>
       <p id="channel">เปิดเพลย์ลิสต์ YouTube เพื่อเริ่มฟัง</p>
     </div>
   </div>
 
   <div class="progress">
-    <input type="range" id="seek" min="0" max="100" step="0.1" value="0" aria-label="ตำแหน่งเพลง" disabled>
+    <div class="slider" id="seek" aria-label="ตำแหน่งเพลง" aria-disabled="true"><div class="slider-track"><div class="slider-fill"></div></div></div>
     <div class="times">
       <span id="pos">0:00</span>
       <span class="badge" id="mixBadge" hidden></span>
@@ -51,11 +59,11 @@
     </button>
   </div>
 
-  <label class="volume">
+  <div class="volume">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.5L12 18.5v-13L7.5 9.5H4Z"/></svg>
-    <input type="range" id="volume" min="0" max="1" step="0.01" value="1" aria-label="ระดับเสียง">
+    <div class="slider" id="volume" aria-label="ระดับเสียง"><div class="slider-track"><div class="slider-fill"></div></div></div>
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9.5v5h3.5L11 18.5v-13L6.5 9.5H3Z"/><path class="wave" d="M14.5 9a4 4 0 0 1 0 6M17.3 6.3a8 8 0 0 1 0 11.4"/></svg>
-  </label>
+  </div>
 
   <nav class="dock" aria-label="เมนู">
     <button class="dock-btn" id="openLoader" aria-label="เปิดเพลย์ลิสต์">
@@ -127,11 +135,11 @@
     <p class="mode-desc" data-for="automix">ต่อเพลงแบบดีเจ ปรับจังหวะสองเพลงให้ตรงกันแล้วสลับเบสบนห้องดนตรี ข้ามช่วงพูดตอนต้น MV และออกก่อนเพลงเฟดหาย ถ้าจังหวะห่างกันมากจะค่อย ๆ กรองเพลงเก่าออก</p>
     <div class="mode-desc" data-for="crossfade">
       <p>ค่อย ๆ เบาเพลงเก่าลงพร้อมกับดังเพลงใหม่ขึ้น</p>
-      <label class="fade-row">
+      <div class="fade-row">
         <span>1 วิ</span>
-        <input type="range" id="fade" min="1" max="12" step="1" value="6" aria-label="ความยาวครอสเฟด (วินาที)">
+        <div class="slider" id="fade" aria-label="ความยาวครอสเฟด (วินาที)"><div class="slider-track"><div class="slider-fill"></div></div></div>
         <span>12 วิ</span>
-      </label>
+      </div>
       <p class="fade-val"><output id="fadeOut">6</output> วินาที</p>
     </div>
     <p class="mode-desc" data-for="off">เล่นเพลงถัดไปต่อทันทีโดยไม่ซ้อนกัน (ตัดช่วงเงียบหัวท้ายให้)</p>
@@ -142,6 +150,6 @@
 </dialog>
 
 <div class="toast" id="toast" role="status" hidden></div>
-<script type="module" src="app.js?v=17"></script>
+<script type="module" src="app.js?v=18"></script>
 </body>
 </html>

@@ -3,9 +3,8 @@
 // Transitions (see planTransition) are scheduled on the audio thread (AudioParam automation)
 // and driven by media events, which keep firing while the phone is locked.
 
-import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo, planTransition, AUTOMIX_BLEND } from "./mixer.js?v=17";
+import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo, planTransition, planSkip, AUTOMIX_BLEND } from "./mixer.js?v=18";
 
-const MANUAL_FADE = 3;
 const EQ = { low: ["lowshelf", 150], mid: ["peaking", 1000], high: ["highshelf", 5000] };
 const BASS_KILL_DB = -26;
 const LP_OPEN = 20000; // low-pass fully open (Hz)
@@ -62,11 +61,14 @@ export class Player extends EventTarget {
     for (const d of this.decks) d.audio.pause();
   }
 
-  async next(fadeSec = MANUAL_FADE) {
+  async next() {
     if (!this.queue.peekNext()) return;
     const idle = this.idleDeck;
     if (this.playing && !this.mix && idle.track === this.queue.peekNext() && !idle.failed && !idle.pending) {
-      this.#startMix(this.#fadePlan(fadeSec, this.activeDeck.audio.currentTime));
+      const out = this.activeDeck;
+      const outInfo = out.info ?? normalizeInfo(null, out.audio.duration || 0);
+      this.#startMix(planSkip({ info: outInfo, dj: out.dj }, { info: idle.info, dj: idle.dj },
+                              { mode: this.mode, fadeSec: this.fadeSec, now: out.audio.currentTime }));
     } else {
       if (this.mix) this.#finishMix();
       this.queue.next();
@@ -93,6 +95,12 @@ export class Player extends EventTarget {
     if (this.mix) this.#finishMix();
     const a = this.activeDeck.audio;
     if (Number.isFinite(sec)) a.currentTime = Math.max(0, Math.min(sec, (a.duration || sec) - 0.25));
+  }
+
+  /** Where the shown track is right now (read every frame for a smooth progress bar). */
+  position() {
+    const d = this.activeDeck;
+    return { pos: d.audio.currentTime || 0, dur: d.info?.duration || d.audio.duration || 0 };
   }
 
   setFade(sec) { this.fadeSec = sec; this.plan = null; }
@@ -457,7 +465,9 @@ export class Player extends EventTarget {
     const inc = this.idleDeck;
     // timeupdate fires ~4×/s, so we usually arrive a little after the planned beat; a beatmatch
     // makes up for it by starting the incoming that much further in, keeping the beats aligned.
-    const late = plan.type === "beatmatch" ? Math.max(0, out.audio.currentTime - plan.outStart) : 0;
+    // A skip starts the incoming a moment BEFORE its downbeat (late < 0) so it lands on the next beat.
+    const behind = out.audio.currentTime - plan.outStart;
+    const late = plan.type !== "beatmatch" ? 0 : plan.skip ? behind : Math.max(0, behind);
     const remaining = Math.max(0.05, plan.len - late);
     inc.audio.loop = false; // leaving standby: it is already running, just jump into place
     inc.audio.playbackRate = plan.rate * out.audio.playbackRate;

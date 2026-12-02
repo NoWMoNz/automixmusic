@@ -137,6 +137,47 @@ export function planTransition(out, inc, { mode = "automix", fadeSec = 6 } = {})
   return { type: "blend", outStart: Math.max(outInfo.start, outStart), inStart, len, rate: 1, bars: 0 };
 }
 
+export const SKIP_LEN = 3; // seconds for a skip-button transition that can't be beat-matched
+const SKIP_MAX_INTRO_CUT = 4; // a skip may jump this far in to reach the first beat, no further
+
+/**
+ * Transition for the skip button, starting right away. AutoMix still mixes like a DJ: the
+ * incoming downbeat lands on the outgoing track's next beat (the incoming starts a little
+ * before its downbeat to get there) and the two ride together for 2 bars with a bass swap.
+ * Without matchable beats: a 3 s filter blend (AutoMix) or crossfade; "off" cuts.
+ * `outStart` may be slightly in the future: the incoming pre-roll fills the gap.
+ */
+export function planSkip(out, inc, { mode = "automix", fadeSec = 6, now }) {
+  const outInfo = out.info;
+  const inInfo = inc.info;
+  const outEnd = outInfo?.end > 0 ? outInfo.end : Infinity;
+  const room = Math.max(0.05, outEnd - now);
+  if (mode === "off") return { type: "cut", outStart: now, inStart: inInfo?.start ?? 0, len: 0.05, rate: 1, bars: 0 };
+  if (mode === "automix" && inInfo) {
+    const inSpan = musicalSpan(inc);
+    const rate = tempoRate(out.dj?.bpm, inc.dj?.bpm);
+    const outBeat = hasGrid(out.dj) ? out.dj.beats.find((b) => b >= now + 0.08) : null;
+    // Only when the beat starts near the top of the song: a beatless intro (often the hook)
+    // shouldn't be thrown away just because someone pressed skip.
+    const firstDown = downbeatFrom(inc.dj, inSpan.start);
+    const beatsEarly = firstDown != null && firstDown - inSpan.start <= SKIP_MAX_INTRO_CUT;
+    if (rate && outBeat != null && beatsEarly) {
+      const lead = (outBeat - now) * rate; // incoming media time played before its downbeat
+      const inStart = downbeatFrom(inc.dj, Math.max(inSpan.start, lead));
+      const bar = 240 / out.dj.bpm;
+      for (const bars of [2, 1]) {
+        const len = bars * bar;
+        if (inStart == null || outBeat + len > outEnd || inStart + len * rate > inInfo.end) continue;
+        return { type: "beatmatch", outStart: outBeat, inStart, len, rate, bars, swapAt: len / 2, skip: true };
+      }
+    }
+    const inStart = beatsEarly ? firstDown : inSpan.start;
+    return { type: "blend", outStart: now, inStart, len: Math.min(SKIP_LEN, room), rate: 1, bars: 0 };
+  }
+  const len = Math.min(SKIP_LEN, mode === "crossfade" ? fadeSec : SKIP_LEN, room);
+  return { type: "fade", outStart: now, inStart: inInfo?.start ?? 0, len, rate: 1, bars: 0 };
+}
+
 /** Equal-power crossfade curves (cos/sin quarter wave). */
 export function equalPowerCurves(steps = 64) {
   const fadeOut = new Float32Array(steps);
