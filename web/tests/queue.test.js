@@ -63,3 +63,44 @@ test("unshuffle restores original order at current track", () => {
   assert.deepEqual(ids(q), ids(new Queue(T(20))));
   assert.equal(q.current().id, cur);
 });
+
+test("repeat all wraps from the last track to the first", () => {
+  const q = new Queue(T(3));
+  q.jump(2);
+  assert.equal(q.peekNext(), null);
+  q.setRepeat("all");
+  assert.equal(q.peekNext().id, "id0");
+  assert.equal(q.next().id, "id0");
+  assert.equal(q.index, 0);
+});
+
+test("repeat one does not change what's next (manual skip still moves on)", () => {
+  const q = new Queue(T(3));
+  q.setRepeat("one");
+  assert.equal(q.peekNext().id, "id1");
+});
+
+test("peek looks further ahead, wrapping with repeat all", () => {
+  const q = new Queue(T(3));
+  assert.equal(q.peek(2).id, "id2");
+  q.jump(1);
+  assert.equal(q.peek(2), null);
+  q.setRepeat("all");
+  assert.equal(q.peek(2).id, "id0");
+});
+
+test("removeNext drops the upcoming track", () => {
+  const q = new Queue(T(4));
+  q.removeNext();
+  assert.deepEqual(ids(q), ["id0", "id2", "id3"]);
+  assert.equal(q.current().id, "id0");
+});
+
+test("removeNext at the end with repeat all drops the first track and keeps the current one", () => {
+  const q = new Queue(T(3));
+  q.setRepeat("all");
+  q.jump(2);
+  q.removeNext();
+  assert.deepEqual(ids(q), ["id1", "id2"]);
+  assert.equal(q.current().id, "id2");
+});

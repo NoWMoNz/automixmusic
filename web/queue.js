@@ -1,4 +1,6 @@
-// Play order for a list of tracks, with reversible shuffle.
+// Play order for a list of tracks, with reversible shuffle and repeat (off / all / one).
+// Repeat "one" is the player's job (it loops the current track); the order itself only wraps
+// around for "all".
 
 export class Queue {
   constructor(tracks) {
@@ -6,6 +8,33 @@ export class Queue {
     this.tracks = [...tracks];
     this.index = 0;
     this.shuffled = false;
+    this.repeat = "off";
+  }
+
+  setRepeat(mode) {
+    this.repeat = ["off", "all", "one"].includes(mode) ? mode : "off";
+  }
+
+  /** Index `n` places after the current one, or -1 (wraps around with repeat all). */
+  #ahead(n) {
+    const len = this.tracks.length;
+    const i = this.index + n;
+    if (i < len) return i;
+    return this.repeat === "all" && len > 1 && n < len ? i % len : -1;
+  }
+
+  /** The track `n` places ahead (1 = next), or null. */
+  peek(n) {
+    const i = this.#ahead(n);
+    return i < 0 ? null : this.tracks[i];
+  }
+
+  /** Drop the upcoming track (e.g. it can't be played). */
+  removeNext() {
+    const i = this.#ahead(1);
+    if (i < 0) return;
+    this.tracks.splice(i, 1);
+    if (i < this.index) this.index--;
   }
 
   current() {
@@ -13,12 +42,13 @@ export class Queue {
   }
 
   peekNext() {
-    return this.tracks[this.index + 1] ?? null;
+    return this.peek(1);
   }
 
   next() {
-    if (this.index + 1 >= this.tracks.length) return null;
-    this.index++;
+    const i = this.#ahead(1);
+    if (i < 0) return null;
+    this.index = i;
     return this.current();
   }
 

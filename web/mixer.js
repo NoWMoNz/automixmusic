@@ -55,15 +55,6 @@ export function tempoRate(outBpm, inBpm) {
 
 const hasGrid = (dj) => !!(dj && dj.bpm > 0 && Array.isArray(dj.beats) && dj.beats.length > PHRASE_BEATS);
 
-/** Time of the first downbeat at or after the track's audible start. */
-function firstDownbeat({ info, dj }) {
-  if (!hasGrid(dj)) return null;
-  for (let i = dj.downbeat ?? 0; i < dj.beats.length; i += 4) {
-    if (dj.beats[i] >= (info.start ?? 0) - 0.05) return dj.beats[i];
-  }
-  return null;
-}
-
 /** Latest beat on the given grid (every `step` beats from the first downbeat) at or before `limit`. */
 function latestOnGrid(dj, step, limit) {
   let best = null;
@@ -71,43 +62,79 @@ function latestOnGrid(dj, step, limit) {
   return best;
 }
 
+export const AUTOMIX_MAX_LEN = 32; // longest AutoMix blend (s): 16 bars at 120+ BPM
+export const AUTOMIX_BLEND = 8; // AutoMix blend (s) when the beats can't be matched
+
+/** Where the song body really runs, from the DJ analysis: skip a talky intro, end before a fade-out. */
+function musicalSpan({ info, dj }) {
+  const span = info.end - info.start;
+  let start = info.start;
+  let end = info.end;
+  const intro = dj?.intro;
+  if (intro > start && intro - info.start <= Math.min(45, span * 0.3)) start = intro;
+  const outro = dj?.outro;
+  if (outro > 0 && outro < end && outro >= info.start + span * 0.6) end = outro;
+  return { start, end };
+}
+
+/** First downbeat at or after `t`, or null. */
+function downbeatFrom(dj, t) {
+  if (!hasGrid(dj)) return null;
+  for (let i = dj.downbeat ?? 0; i < dj.beats.length; i += 4) {
+    if (dj.beats[i] >= t - 0.05) return dj.beats[i];
+  }
+  return null;
+}
+
 /**
- * Choose how to get from the outgoing track to the incoming one.
- *   beatmatch — tempos within ±8%: incoming is time-stretched to the outgoing tempo, starts on its
- *               first downbeat exactly on an outgoing phrase boundary, bass swaps halfway.
- *               16 bars when keys are compatible, at most 8 when they clash.
- *   fade      — no beat analysis, or tempos too far apart: equal-power fade before the end.
- *   cut       — mix length 0.
+ * Choose how to get from the outgoing track to the incoming one. Modes mirror Apple Music's
+ * song transitions:
+ *   automix   — like a DJ. Skips a talky intro on the incoming track and leaves the outgoing one
+ *               before its fade-out. Tempos within ±8%: "beatmatch" — incoming time-stretched to the
+ *               outgoing tempo, started on a downbeat exactly on a phrase boundary, basses swapped
+ *               halfway (16 bars when keys are compatible, at most 8 when they clash).
+ *               Otherwise "blend": an 8 s filter-swept blend placed on the beat grids when known.
+ *   crossfade — plain equal-power crossfade of `fadeSec` seconds before the end ("fade").
+ *   off       — gapless: straight on to the next track, silence trimmed ("cut").
  * Times are in each track's own media time; `len` is real seconds.
  */
-export function planTransition(out, inc, { fadeSec }) {
+export function planTransition(out, inc, { mode = "automix", fadeSec = 6 } = {}) {
   const outInfo = out.info;
   const inInfo = inc.info;
-  const inDown = firstDownbeat(inc);
-  if (!(fadeSec > 0)) {
-    return { type: "cut", outStart: outInfo.end, inStart: inDown ?? inInfo.start, len: 0.05, rate: 1, bars: 0 };
+  const inStart0 = inInfo.start ?? 0;
+  if (mode === "off" || (mode === "crossfade" && !(fadeSec > 0))) {
+    return { type: "cut", outStart: outInfo.end, inStart: inStart0, len: 0.05, rate: 1, bars: 0 };
+  }
+  if (mode === "crossfade") {
+    const inRoom = inInfo.end > 0 ? mixLength(fadeSec, inInfo.end - inStart0) : Infinity;
+    const len = Math.min(mixLength(fadeSec, outInfo.end - outInfo.start), inRoom);
+    return { type: "fade", outStart: Math.max(outInfo.start, outInfo.end - len), inStart: inStart0, len, rate: 1, bars: 0 };
   }
 
+  const outSpan = musicalSpan(out);
+  const inSpan = musicalSpan(inc);
+  const inDown = downbeatFrom(inc.dj, inSpan.start);
   const rate = tempoRate(out.dj?.bpm, inc.dj?.bpm);
   if (rate && hasGrid(out.dj) && inDown != null) {
     const bar = 240 / out.dj.bpm;
     const keyOk = camelotCompatible(out.dj.camelot, inc.dj.camelot);
-    const maxLen = Math.max(fadeSec * 3, 2 * bar);
     const inRoom = (inInfo.end - inDown) / rate; // real seconds of incoming audio available
     for (const bars of [16, 8, 4, 2]) {
       if (!keyOk && bars > 8) continue;
       const len = bars * bar;
-      if (len > maxLen || len > inRoom) continue;
-      const outStart = latestOnGrid(out.dj, PHRASE_BEATS, outInfo.end - len);
-      if (outStart == null) continue;
+      if (len > AUTOMIX_MAX_LEN || len > inRoom) continue;
+      const outStart = latestOnGrid(out.dj, PHRASE_BEATS, outSpan.end - len);
+      if (outStart == null || outStart < outInfo.start) continue;
       return { type: "beatmatch", outStart, inStart: inDown, len, rate, bars, swapAt: len / 2 };
     }
   }
 
-  const inStart = inInfo.start ?? 0;
-  const inRoom = inInfo.end > 0 ? mixLength(fadeSec, inInfo.end - inStart) : Infinity;
-  const len = Math.min(mixLength(fadeSec, outInfo.end - outInfo.start), inRoom);
-  return { type: "fade", outStart: Math.max(outInfo.start, outInfo.end - len), inStart, len, rate: 1, bars: 0 };
+  const inStart = inDown ?? inSpan.start;
+  const inRoom = inInfo.end > 0 ? mixLength(AUTOMIX_BLEND, inInfo.end - inStart) : Infinity;
+  const len = Math.min(mixLength(AUTOMIX_BLEND, outSpan.end - outInfo.start), inRoom);
+  let outStart = Math.max(outInfo.start, outSpan.end - len);
+  if (hasGrid(out.dj)) outStart = latestOnGrid(out.dj, 4, outStart) ?? outStart; // start on a bar
+  return { type: "blend", outStart: Math.max(outInfo.start, outStart), inStart, len, rate: 1, bars: 0 };
 }
 
 /** Equal-power crossfade curves (cos/sin quarter wave). */

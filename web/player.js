@@ -1,25 +1,29 @@
 // Two-deck DJ player. Per deck:
-//   <audio> → MediaElementSource → EQ low/mid/high → gain → speakers
+//   <audio> → MediaElementSource → EQ low/mid/high → low-pass → gain → master volume → speakers
 // Transitions (see planTransition) are scheduled on the audio thread (AudioParam automation)
 // and driven by media events, which keep firing while the phone is locked.
 
-import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo, planTransition } from "./mixer.js";
+import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo, planTransition, AUTOMIX_BLEND } from "./mixer.js?v=17";
 
 const MANUAL_FADE = 3;
 const EQ = { low: ["lowshelf", 150], mid: ["peaking", 1000], high: ["highshelf", 5000] };
 const BASS_KILL_DB = -26;
-const FADE_BASS_DB = -12;
+const LP_OPEN = 20000; // low-pass fully open (Hz)
+const LP_CLOSED = 350; // where the AutoMix blend sweeps the outgoing song to
 const RATE_GLIDE_STEP = 0.0025; // per timeupdate (~4/s): back to normal tempo over a few bars
 const DRIFT_GAIN = 0.5; // beat-lock correction strength
 const MAX_NUDGE = 0.03;
 
 export class Player extends EventTarget {
-  constructor({ api, queue, fadeSec = 8 }) {
+  constructor({ api, queue, mode = "automix", fadeSec = 6, volume = 1 }) {
     super();
     this.api = api;
     this.queue = queue;
-    this.fadeSec = fadeSec;
+    this.mode = mode; // "automix" | "crossfade" | "off" (Apple Music's song transitions)
+    this.fadeSec = fadeSec; // crossfade length
+    this.volume = volume;
     this.ctx = null;
+    this.master = null;
     this.decks = [this.#makeDeck(0), this.#makeDeck(1)];
     this.active = 0;
     this.mix = null; // { out, inc, len, inStart }
@@ -91,7 +95,18 @@ export class Player extends EventTarget {
     if (Number.isFinite(sec)) a.currentTime = Math.max(0, Math.min(sec, (a.duration || sec) - 0.25));
   }
 
-  setFade(sec) { this.fadeSec = sec; }
+  setFade(sec) { this.fadeSec = sec; this.plan = null; }
+
+  setMode(mode) { this.mode = mode; this.plan = null; }
+
+  /** 0–1, on a perceptual (squared) curve. */
+  setVolume(v) {
+    this.volume = Math.max(0, Math.min(1, v));
+    if (!this.master) return;
+    const g = this.master.gain;
+    g.cancelScheduledValues(this.ctx.currentTime);
+    g.setValueAtTime(this.volume ** 2, this.ctx.currentTime);
+  }
 
   /** Point at a (possibly new) server, e.g. after reconnecting to a new tunnel URL. */
   setApi(api) {
@@ -162,6 +177,9 @@ export class Player extends EventTarget {
     if (navigator.audioSession) navigator.audioSession.type = "playback";
     this.ctx = new (window.AudioContext || window.webkitAudioContext)();
     const ctx = this.ctx;
+    this.master = ctx.createGain();
+    this.master.gain.value = this.volume ** 2;
+    this.master.connect(ctx.destination);
     for (const d of this.decks) {
       for (const [band, [type, hz]] of Object.entries(EQ)) {
         d[band] = ctx.createBiquadFilter();
@@ -169,13 +187,17 @@ export class Player extends EventTarget {
         d[band].frequency.value = hz;
         d[band].gain.value = 0;
       }
+      d.lp = ctx.createBiquadFilter();
+      d.lp.type = "lowpass";
+      d.lp.frequency.value = LP_OPEN;
       d.gain = ctx.createGain();
       d.gain.gain.value = d === this.activeDeck ? 1 : 0;
-      ctx.createMediaElementSource(d.audio).connect(d.low).connect(d.mid).connect(d.high).connect(d.gain).connect(ctx.destination);
+      ctx.createMediaElementSource(d.audio).connect(d.low).connect(d.mid).connect(d.high).connect(d.lp)
+        .connect(d.gain).connect(this.master);
     }
   }
 
-  /** EQ flat. */
+  /** EQ flat, filter open. */
   #resetFx(deck) {
     if (!deck.low || !this.ctx) return;
     const now = this.ctx.currentTime;
@@ -183,6 +205,8 @@ export class Player extends EventTarget {
       p.cancelScheduledValues(now);
       p.setValueAtTime(0, now);
     }
+    deck.lp.frequency.cancelScheduledValues(now);
+    deck.lp.frequency.setValueAtTime(LP_OPEN, now);
   }
 
   /*
@@ -290,7 +314,7 @@ export class Player extends EventTarget {
     const idle = this.idleDeck;
     if (force || idle.track !== nxt || idle.failed) this.#load(idle, nxt);
     if (this.playing) this.#standby(idle);
-    const after = this.queue.tracks[this.queue.index + 2];
+    const after = this.queue.peek(2);
     if (after) this.api.audioUrl?.(after.id); // download the one after next in the background
     this.#releaseUnused();
   }
@@ -298,7 +322,7 @@ export class Player extends EventTarget {
   /** Free in-memory tracks that neither deck holds and that aren't coming up next. */
   #releaseUnused() {
     if (!this.api.release) return;
-    const after = this.queue.tracks[this.queue.index + 2];
+    const after = this.queue.peek(2);
     const keep = [...this.decks.flatMap((d) => [d.track, d.srcTrack]), this.queue.peekNext(), after];
     this.api.release([...new Set(keep.filter(Boolean).map((t) => t.id))]);
   }
@@ -337,9 +361,18 @@ export class Player extends EventTarget {
         a.playbackRate = Math.abs(r - 1) <= RATE_GLIDE_STEP ? 1 : r - Math.sign(r - 1) * RATE_GLIDE_STEP;
       }
       const info = deck.info && deck.info.end > 0 ? deck.info : null;
+      // Repeat one: loop the audible part of this track (the loop flag covers a late timeupdate).
+      const one = this.queue.repeat === "one";
+      if (a.loop !== one) a.loop = one;
+      if (one) {
+        if (info && a.currentTime >= info.end) a.currentTime = info.start;
+        return;
+      }
       if (!info) return;
       const plan = this.#currentPlan();
-      const startAt = plan ? plan.outStart : this.fadeSec > 0 ? mixStartAt(info, this.fadeSec) : info.end;
+      const startAt = plan ? plan.outStart
+        : this.mode === "off" ? info.end
+        : mixStartAt(info, this.mode === "crossfade" ? this.fadeSec : AUTOMIX_BLEND);
       if (a.currentTime >= startAt) this.#autoAdvance(plan);
     } else if (this.mix && deck === this.mix.inc) {
       const m = this.mix;
@@ -361,10 +394,10 @@ export class Player extends EventTarget {
     const out = this.activeDeck;
     const inc = this.idleDeck;
     if (!out.info || !inc.info || inc.pending || inc.track !== this.queue.peekNext()) return null;
-    const key = `${out.track?.id}>${inc.track?.id}>${this.fadeSec}>${!!out.dj}>${!!inc.dj}`;
+    const key = `${out.track?.id}>${inc.track?.id}>${this.mode}>${this.fadeSec}>${!!out.dj}>${!!inc.dj}`;
     if (this.plan?.key !== key) {
       this.plan = { key, ...planTransition({ info: out.info, dj: out.dj }, { info: inc.info, dj: inc.dj },
-                                           { fadeSec: this.fadeSec }) };
+                                           { mode: this.mode, fadeSec: this.fadeSec }) };
     }
     return this.plan;
   }
@@ -396,17 +429,15 @@ export class Player extends EventTarget {
     if (!this.queue.peekNext()) return; // last track: let it play out
     if (idle.failed) {
       // Skip the broken track and preload the one after it.
-      this.queue.next();
-      const skipTo = this.queue.peekNext();
-      this.queue.prev();
-      this.queue.tracks.splice(this.queue.index + 1, 1);
-      this.#load(idle, skipTo);
+      this.queue.removeNext();
+      this.#load(idle, this.queue.peekNext());
       return;
     }
     if (idle.track !== this.queue.peekNext()) { this.#prefetch(); return; }
     if (idle.pending) return; // still downloading; its element still holds the previous track
     if (idle.audio.readyState < 2) return; // not buffered yet; try again on next timeupdate
-    this.#startMix(plan ?? this.#fadePlan(this.fadeSec, this.activeDeck.audio.currentTime));
+    const len = this.mode === "off" ? 0.05 : this.mode === "crossfade" ? this.fadeSec : AUTOMIX_BLEND;
+    this.#startMix(plan ?? this.#fadePlan(len, this.activeDeck.audio.currentTime));
   }
 
   /** A plain equal-power fade starting now (manual skip, or no plan available). */
@@ -446,17 +477,33 @@ export class Player extends EventTarget {
     this.#resetFx(inc);
     this.#resetFx(out);
     if (plan.type === "beatmatch") this.#scheduleBeatmatch(out, inc, gOut, gIn, now, remaining, plan.swapAt - late);
+    else if (plan.type === "blend") this.#scheduleBlend(out, inc, gOut, gIn, now, remaining);
     else this.#scheduleFade(out, inc, gOut, gIn, now, remaining);
     // Normally already running in standby; start it only if it wasn't (e.g. not loaded in time).
     if (inc.audio.paused) inc.audio.play().catch((e) => this.#playFailed(inc.track, e));
   }
 
-  /** Equal-power fade; the outgoing bass is lowered so the two kicks don't pile up. */
+  /** Plain equal-power crossfade (Apple Music's "Crossfade"). */
   #scheduleFade(out, inc, gOut, gIn, now, len) {
     const { fadeOut, fadeIn } = equalPowerCurves(64);
     out.gain.gain.setValueCurveAtTime(fadeOut.map((v) => v * gOut), now, len);
     inc.gain.gain.setValueCurveAtTime(fadeIn.map((v) => v * gIn), now, len);
-    out.low.gain.linearRampToValueAtTime(FADE_BASS_DB, now + len);
+  }
+
+  /**
+   * AutoMix for songs whose beats can't be matched: the outgoing song is filtered away
+   * (low-pass sweep) while the incoming one rises with its bass held back; the basses swap
+   * after the halfway point so the two never thump together.
+   */
+  #scheduleBlend(out, inc, gOut, gIn, now, len) {
+    this.#scheduleFade(out, inc, gOut, gIn, now, len);
+    out.lp.frequency.setValueAtTime(LP_OPEN, now);
+    out.lp.frequency.exponentialRampToValueAtTime(LP_CLOSED, now + len);
+    inc.low.gain.setValueAtTime(BASS_KILL_DB, now);
+    inc.low.gain.setValueAtTime(BASS_KILL_DB, now + len / 2);
+    inc.low.gain.linearRampToValueAtTime(0, now + len * 0.75);
+    out.low.gain.setValueAtTime(0, now + len / 2);
+    out.low.gain.linearRampToValueAtTime(BASS_KILL_DB, now + len * 0.75);
   }
 
   /**
@@ -493,10 +540,7 @@ export class Player extends EventTarget {
       m.inc.gain.gain.cancelScheduledValues(now);
       m.inc.gain.gain.setValueAtTime(gainFor(m.inc.info?.loudness ?? null), now);
       this.#resetFx(m.inc);
-      for (const p of [m.out.low.gain, m.out.mid.gain, m.out.high.gain]) {
-        p.cancelScheduledValues(now);
-        p.setValueAtTime(0, now);
-      }
+      this.#resetFx(m.out);
     }
     // The incoming deck keeps its stretched tempo; #onTime glides it back to normal.
     m.inc.audio.playbackRate = m.rate * m.out.audio.playbackRate;
@@ -517,7 +561,9 @@ export class Player extends EventTarget {
     if (!("mediaSession" in navigator) || !t) return;
     navigator.mediaSession.metadata = new MediaMetadata({
       title: t.title, artist: t.channel,
-      artwork: [{ src: t.thumbnail, sizes: "320x180", type: "image/jpeg" }],
+      artwork: t.art && t.art !== t.thumbnail
+        ? [{ src: t.art, sizes: "1280x720", type: "image/jpeg" }, { src: t.thumbnail, sizes: "320x180", type: "image/jpeg" }]
+        : [{ src: t.thumbnail, sizes: "320x180", type: "image/jpeg" }],
     });
   }
 

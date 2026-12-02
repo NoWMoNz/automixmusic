@@ -1,17 +1,29 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=16";
-import { Queue } from "./queue.js?v=16";
-import { Player } from "./player.js?v=16";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=17";
+import { Queue } from "./queue.js?v=17";
+import { Player } from "./player.js?v=17";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=16");
+  const { installDebug } = await import("./debug.js?v=17");
   installDebug(() => player);
 }
 
 const $ = (id) => document.getElementById(id);
 const STORE = "automix:v1";
+const MODES = ["automix", "crossfade", "off"];
+const REPEATS = ["off", "all", "one"];
 const saved = (() => { try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch { return {}; } })();
-const state = { lastUrl: saved.lastUrl || "", trackId: saved.trackId || "", fadeSec: saved.fadeSec ?? 8, shuffle: !!saved.shuffle };
+const state = {
+  lastUrl: saved.lastUrl || "",
+  trackId: saved.trackId || "",
+  mode: MODES.includes(saved.mode) ? saved.mode : "automix",
+  // last non-AutoMix choice, so the AutoMix chip can switch back to it
+  plainMode: saved.plainMode === "off" ? "off" : "crossfade",
+  fadeSec: saved.fadeSec > 0 ? Math.min(12, saved.fadeSec) : 6,
+  shuffle: !!saved.shuffle,
+  repeat: REPEATS.includes(saved.repeat) ? saved.repeat : "off",
+  volume: Number.isFinite(saved.volume) ? saved.volume : 1,
+};
 const save = () => localStorage.setItem(STORE, JSON.stringify(state));
 
 let api = null;
@@ -28,8 +40,9 @@ function fmt(sec) {
 
 // Paint the filled part of a range slider (WebKit has no ::-progress).
 function fill(input) {
-  const max = +input.max || 100;
-  input.style.setProperty("--p", `${Math.min(100, Math.max(0, (+input.value / max) * 100))}%`);
+  const min = +input.min || 0, max = +input.max || 100;
+  const p = ((+input.value - min) / (max - min || 1)) * 100;
+  input.style.setProperty("--p", `${Math.min(100, Math.max(0, p))}%`);
 }
 
 let toastTimer;
@@ -53,6 +66,11 @@ function notice(msg, retry) {
     n.append(b);
   }
   n.hidden = false;
+}
+
+function openSheet(id) {
+  const d = $(id);
+  if (!d.open) d.showModal();
 }
 
 // ---------- finding the server ----------
@@ -96,54 +114,103 @@ async function reconnect() {
   toast("เชื่อมต่อแล้ว กดเล่นต่อได้เลย");
 }
 
-// ---------- rendering ----------
-const djByTrack = new WeakMap(); // track → analysis, shown under the title
-
-function channelLine(track) {
-  const dj = djByTrack.get(track);
-  return [track.channel, dj?.bpm && `${Math.round(dj.bpm)} BPM`, dj?.camelot].filter(Boolean).join(" · ");
+// ---------- artwork ----------
+// The playlist gives 320×180 thumbnails, blurry on a full-width square. Most music videos also
+// have a 1280×720 one (YouTube answers a missing one with a 120×90 placeholder).
+const artCache = new Map(); // id → Promise<url>
+function hiResArt(track) {
+  if (!artCache.has(track.id)) {
+    artCache.set(track.id, new Promise((resolve) => {
+      const url = `https://i.ytimg.com/vi/${track.id}/maxresdefault.jpg`;
+      const img = new Image();
+      img.onload = () => resolve(img.naturalWidth > 120 ? url : track.thumbnail);
+      img.onerror = () => resolve(track.thumbnail);
+      img.src = url;
+    }));
+  }
+  return artCache.get(track.id);
 }
 
+function showArt(url) {
+  const css = url ? `url("${url}")` : "";
+  $("cover").style.backgroundImage = css;
+  $("miniCover").style.backgroundImage = css;
+  $("backdrop").style.setProperty("--art", css || "none");
+}
+
+// ---------- rendering ----------
 function renderNow(track) {
   $("title").textContent = track ? track.title : "ยังไม่มีเพลง";
-  $("channel").textContent = track ? channelLine(track) : "วางลิงก์ด้านบนแล้วกดโหลด";
-  const art = track ? `url("${track.thumbnail}")` : "";
-  $("cover").style.backgroundImage = art;
-  $("backdrop").style.backgroundImage = art;
+  $("channel").textContent = track ? track.channel : "เปิดเพลย์ลิสต์ YouTube เพื่อเริ่มฟัง";
   document.title = track ? `${track.title} — มิกซ์ต่อ` : "มิกซ์ต่อ";
+  if (!track) { showArt(""); return; }
+  showArt(track.art || track.thumbnail);
+  hiResArt(track).then((url) => {
+    track.art = url; // the lock screen picks this up too
+    if (player?.queue.current() === track) showArt(url);
+  });
+  const next = player?.queue.peekNext();
+  if (next) hiResArt(next).then((url) => (next.art = url)); // ready before the mix
 }
 
+function trackRow(t, i) {
+  const li = document.createElement("li");
+  if (broken.has(t.id)) li.classList.add("is-broken");
+  const b = document.createElement("button");
+  b.type = "button";
+  const img = document.createElement("img");
+  img.src = t.thumbnail; img.alt = ""; img.loading = "lazy"; img.width = 48; img.height = 48;
+  const text = document.createElement("span");
+  const title = document.createElement("span"); title.className = "t"; title.textContent = t.title;
+  const ch = document.createElement("span"); ch.className = "c"; ch.textContent = t.channel;
+  text.append(title, ch);
+  b.append(img, text);
+  b.onclick = () => player.jump(i);
+  li.append(b);
+  return li;
+}
+
+let shownIndex = -1;
 function renderQueue() {
   const q = player.queue;
-  const list = $("list");
-  list.replaceChildren(...q.tracks.map((t, i) => {
-    const li = document.createElement("li");
-    if (i === q.index) li.className = "is-now";
-    else if (i === q.index + 1) li.className = "is-next";
-    if (broken.has(t.id)) li.classList.add("is-broken");
-    const b = document.createElement("button");
-    b.type = "button";
-    const img = document.createElement("img");
-    img.src = t.thumbnail; img.alt = ""; img.loading = "lazy"; img.width = 64; img.height = 36;
-    const text = document.createElement("span");
-    const title = document.createElement("span"); title.className = "t"; title.textContent = t.title;
-    const ch = document.createElement("span"); ch.className = "c"; ch.textContent = t.channel;
-    text.append(title, ch);
-    b.append(img, text);
-    b.onclick = () => player.jump(i);
-    li.append(b);
-    return li;
-  }));
-  $("count").textContent = `${q.index + 1} / ${q.tracks.length}`;
-  list.children[q.index]?.scrollIntoView?.({ block: "nearest" });
+  const rows = q.tracks.map((t, i) => [t, i]);
+  const upcoming = rows.slice(q.index + 1);
+  const past = rows.slice(0, q.index);
+  $("list").replaceChildren(...upcoming.map(([t, i]) => trackRow(t, i)));
+  $("history").replaceChildren(...past.map(([t, i]) => trackRow(t, i)));
+  $("historyWrap").hidden = past.length === 0;
+  $("queueEmpty").hidden = upcoming.length > 0 || q.repeat === "all";
+  $("count").textContent = upcoming.length ? `${upcoming.length} เพลง` : "";
+  // Like Apple Music: open on "Playing Next", with history just above it.
+  if (shownIndex !== q.index) {
+    shownIndex = q.index;
+    requestAnimationFrame(() => { $("queueScroll").scrollTop = $("qhead").offsetTop; });
+  }
 }
 
 function renderPlayState(s) {
-  const btn = $("play");
-  btn.classList.toggle("is-playing", s === "playing" || s === "loading");
-  $("player").classList.toggle("is-playing", s === "playing" || s === "loading");
-  btn.classList.toggle("is-loading", s === "loading");
-  btn.setAttribute("aria-label", s === "paused" ? "เล่น" : "หยุด");
+  const on = s === "playing" || s === "loading";
+  $("play").classList.toggle("is-playing", on);
+  $("play").classList.toggle("is-loading", s === "loading");
+  $("play").setAttribute("aria-label", on ? "หยุด" : "เล่น");
+  document.body.classList.toggle("is-playing", on);
+}
+
+const MODE_NAMES = { automix: "AutoMix", crossfade: "ครอสเฟด", off: "ปิด" };
+function renderMode() {
+  const auto = state.mode === "automix";
+  $("automix").setAttribute("aria-pressed", String(auto));
+  $("openMix").classList.toggle("is-on", state.mode !== "off");
+  $("openMix").setAttribute("aria-label", `การเปลี่ยนเพลง: ${MODE_NAMES[state.mode]}`);
+  for (const r of document.querySelectorAll('input[name="mode"]')) r.checked = r.value === state.mode;
+  for (const d of document.querySelectorAll(".mode-desc")) d.hidden = d.dataset.for !== state.mode;
+}
+
+function renderRepeat() {
+  const b = $("repeat");
+  b.dataset.mode = state.repeat;
+  b.setAttribute("aria-pressed", String(state.repeat !== "off"));
+  b.setAttribute("aria-label", `เล่นซ้ำ: ${{ off: "ปิด", all: "ทั้งหมด", one: "เพลงเดียว" }[state.repeat]}`);
 }
 
 // ---------- loading a playlist ----------
@@ -157,15 +224,18 @@ async function loadPlaylist(url, { startId = "" } = {}) {
     const startIndex = startId ? tracks.findIndex((t) => t.id === startId) : -1;
     if (startIndex > 0) q.jump(startIndex);
     if (state.shuffle) q.setShuffle(true);
+    q.setRepeat(state.repeat);
     broken.clear();
+    shownIndex = -1;
     if (!player) createPlayer(q); else player.setQueue(q, api);
     state.lastUrl = url;
     save();
+    $("loaderSheet").close();
     $("play").disabled = false;
     $("seek").disabled = false;
     renderNow(q.current());
     renderQueue();
-    toast(`โหลดแล้ว ${tracks.length} เพลง กดปุ่มเล่นได้เลย`);
+    toast(`โหลดแล้ว ${tracks.length} เพลง กดเล่นได้เลย`);
   } catch (e) {
     if (e instanceof ServerOffline) showOffline();
     else if (e.message === "unauthorized") notice("รหัสในลิงก์ไม่ถูกต้อง ขอลิงก์ใหม่จากเจ้าของเว็บ");
@@ -178,7 +248,7 @@ async function loadPlaylist(url, { startId = "" } = {}) {
 }
 
 function createPlayer(q) {
-  player = new Player({ api, queue: q, fadeSec: state.fadeSec });
+  player = new Player({ api, queue: q, mode: state.mode, fadeSec: state.fadeSec, volume: state.volume });
   player.addEventListener("track", (e) => {
     renderNow(e.detail);
     renderQueue();
@@ -202,46 +272,55 @@ function createPlayer(q) {
     toast(`ข้ามเพลงที่เล่นไม่ได้: ${e.detail.track?.title ?? ""}`);
     renderQueue();
   });
-  player.addEventListener("dj", (e) => {
-    const { track, dj } = e.detail;
-    if (!dj?.bpm) return;
-    djByTrack.set(track, dj);
-    if (track === player.queue.current()) $("channel").textContent = channelLine(track);
-  });
   player.addEventListener("mix", (e) => {
-    const { type, bars } = e.detail;
-    $("mixType").textContent =
-      type === "beatmatch" ? `บีตแมตช์ ${bars} ห้อง` : type === "cut" ? "ตัดเพลง" : "";
+    const badge = $("mixBadge");
+    badge.textContent = e.detail.type === "cut" ? "" : state.mode === "automix" ? "AutoMix" : "ครอสเฟด";
+    badge.hidden = !badge.textContent;
   });
   player.addEventListener("mixend", () => {
-    $("mixType").textContent = "";
+    $("mixBadge").hidden = true;
     renderNow(player.queue.current());
   });
 }
 
 // ---------- controls ----------
+function setMode(mode) {
+  state.mode = mode;
+  if (mode !== "automix") state.plainMode = mode;
+  save();
+  player?.setMode(mode);
+  renderMode();
+}
+
+/** Apply a queue-order change and re-prepare the next track only if it changed. */
+function queueEdited(change) {
+  if (!player) { change(); return; }
+  const before = player.queue.peekNext();
+  change();
+  if (player.queue.peekNext() !== before) player.queueChanged();
+  renderQueue();
+}
+
 function wireControls() {
+  // playlist sheet
+  $("openLoader").addEventListener("click", () => {
+    $("url").value = state.lastUrl;
+    openSheet("loaderSheet");
+  });
+  $("loaderCancel").addEventListener("click", () => $("loaderSheet").close());
   $("loader").addEventListener("submit", (e) => {
     e.preventDefault();
     loadPlaylist($("url").value.trim());
   });
+
+  // transport
   $("play").addEventListener("click", () => {
     if (!player) return;
     if (player.playing) player.pause(); else player.play();
   });
   $("next").addEventListener("click", () => player?.next());
   $("prev").addEventListener("click", () => player?.prev());
-  $("shuffle").addEventListener("click", () => {
-    state.shuffle = !state.shuffle;
-    $("shuffle").setAttribute("aria-pressed", String(state.shuffle));
-    save();
-    if (player) {
-      player.queue.setShuffle(state.shuffle);
-      player.queueChanged();
-      renderQueue();
-      renderNow(player.queue.current());
-    }
-  });
+
   const seek = $("seek");
   seek.addEventListener("input", () => {
     seeking = true;
@@ -250,6 +329,49 @@ function wireControls() {
     $("dur").textContent = `-${fmt(+seek.max - +seek.value)}`;
   });
   seek.addEventListener("change", () => { seeking = false; player?.seek(+seek.value); });
+
+  const vol = $("volume");
+  vol.value = String(state.volume);
+  fill(vol);
+  vol.addEventListener("input", () => {
+    fill(vol);
+    state.volume = +vol.value;
+    player?.setVolume(state.volume);
+    save();
+  });
+
+  // Up Next (phone): the list replaces the artwork
+  $("toggleQueue").addEventListener("click", () => {
+    const open = $("app").classList.toggle("queue-open");
+    $("toggleQueue").setAttribute("aria-pressed", String(open));
+    if (open && player) { shownIndex = -1; renderQueue(); }
+  });
+  $("shuffle").setAttribute("aria-pressed", String(state.shuffle));
+  $("shuffle").addEventListener("click", () => {
+    state.shuffle = !state.shuffle;
+    $("shuffle").setAttribute("aria-pressed", String(state.shuffle));
+    save();
+    shownIndex = -1;
+    queueEdited(() => player?.queue.setShuffle(state.shuffle));
+  });
+  renderRepeat();
+  $("repeat").addEventListener("click", () => {
+    state.repeat = REPEATS[(REPEATS.indexOf(state.repeat) + 1) % REPEATS.length];
+    save();
+    renderRepeat();
+    queueEdited(() => player?.queue.setRepeat(state.repeat));
+  });
+  $("automix").addEventListener("click", () => {
+    setMode(state.mode === "automix" ? state.plainMode : "automix");
+    toast({ automix: "เปิด AutoMix", crossfade: "ปิด AutoMix · ใช้ครอสเฟดแทน", off: "ปิด AutoMix · เล่นต่อกันทันที" }[state.mode]);
+  });
+
+  // transitions sheet
+  $("openMix").addEventListener("click", () => openSheet("mixSheet"));
+  $("mixDone").addEventListener("click", () => $("mixSheet").close());
+  for (const r of document.querySelectorAll('input[name="mode"]')) {
+    r.addEventListener("change", () => r.checked && setMode(r.value));
+  }
   const fade = $("fade");
   fade.value = String(state.fadeSec);
   fill(fade);
@@ -261,9 +383,14 @@ function wireControls() {
     player?.setFade(state.fadeSec);
     save();
   });
-  $("shuffle").setAttribute("aria-pressed", String(state.shuffle));
+  renderMode();
+
+  // tapping the dimmed area closes a sheet
+  for (const d of document.querySelectorAll("dialog.sheet")) {
+    d.addEventListener("click", (e) => { if (e.target === d) d.close(); });
+  }
   document.addEventListener("keydown", (e) => {
-    if (e.target.closest("input")) return;
+    if (e.target.closest("input, dialog")) return;
     if (e.code === "Space") { e.preventDefault(); $("play").click(); }
   });
 }
@@ -274,6 +401,8 @@ async function boot() {
   if (state.lastUrl) {
     $("url").value = state.lastUrl;
     await loadPlaylist(state.lastUrl, { startId: state.trackId });
+  } else {
+    openSheet("loaderSheet");
   }
 }
 

@@ -481,13 +481,51 @@ test("beatmatch keeps the incoming deck locked to the beat", async () => {
   assert.ok(inc.playbackRate < p.mix.rate, "slowed down to fall back into phase");
 });
 
-test("tempos too far apart → plain crossfade at normal speed", async () => {
+test("tempos too far apart → AutoMix filter blend at normal speed", async () => {
   const djs = { a: DJ.a, b: beatGrid(95, 0.5, 300, 0, "8A") };
   const { p, out, ev } = await djPlaying(djs);
   out.audio.currentTime = 199;
   out.audio.fire("timeupdate");
-  assert.equal(ev.find(([t]) => t === "mix")[1].type, "fade");
+  assert.equal(ev.find(([t]) => t === "mix")[1].type, "blend");
   assert.equal(p.mix.inc.audio.playbackRate, 1);
+  const sweep = p.mix.out.lp.frequency.events.find(([k]) => k === "xramp");
+  assert.ok(sweep && sweep[1] < 1000, "outgoing song is low-pass swept away");
+});
+
+test("crossfade mode: plain fade, no tempo change", async () => {
+  const { p, out, ev } = await djPlaying();
+  p.setMode("crossfade");
+  p.setFade(5);
+  out.audio.currentTime = 100;
+  out.audio.fire("timeupdate");
+  out.audio.currentTime = 195.05;
+  out.audio.fire("timeupdate");
+  const m = ev.find(([t]) => t === "mix")[1];
+  assert.equal(m.type, "fade");
+  assert.ok(Math.abs(m.len - 5) < 1e-9, `len ${m.len}`);
+  assert.equal(p.mix.inc.audio.playbackRate, 1);
+});
+
+test("repeat one loops the current track instead of mixing", async () => {
+  const { p, out } = await djPlaying();
+  p.queue.setRepeat("one");
+  out.audio.currentTime = 199.9;
+  out.audio.fire("timeupdate");
+  assert.equal(p.mix, null);
+  assert.equal(out.audio.loop, true);
+  out.audio.currentTime = 200.1; // past the audible end
+  out.audio.fire("timeupdate");
+  assert.equal(out.audio.currentTime, 0);
+  p.queue.setRepeat("off");
+  out.audio.currentTime = 100;
+  out.audio.fire("timeupdate");
+  assert.equal(out.audio.loop, false);
+});
+
+test("volume goes through a master gain on a perceptual curve", async () => {
+  const { p } = await playing(makeApi());
+  p.setVolume(0.5);
+  assert.ok(Math.abs(p.master.gain.value - 0.25) < 1e-9);
 });
 
 test("after a beatmatched mix the tempo glides back to normal", async () => {

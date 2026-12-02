@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "marquee",
+        "value": "*",
+        "files": [
+          "web/index.html"
+        ],
+        "createdAt": "2026-12-02T03:57:48.648Z",
+        "reason": "Claude triage: the only continuous motion is the decorative blurred-artwork backdrop (Apple Music-style), not scrolling content; paused when not playing and disabled under prefers-reduced-motion"
+      }
+    ]
+  }
+}
