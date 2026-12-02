@@ -1,12 +1,12 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=19";
-import { Queue } from "./queue.js?v=19";
-import { Player } from "./player.js?v=19";
-import { Slider } from "./slider.js?v=19";
-import { Sheet } from "./sheet.js?v=19";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=20";
+import { Queue } from "./queue.js?v=20";
+import { Player } from "./player.js?v=20";
+import { Slider } from "./slider.js?v=20";
+import { Sheet } from "./sheet.js?v=20";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=19");
+  const { installDebug } = await import("./debug.js?v=20");
   installDebug(() => player);
 }
 
@@ -209,6 +209,43 @@ function showArt(url) {
   }, 1200);
 }
 
+/** Centre-cropped 512×512 JPEG of the artwork, for a big lock-screen picture (blob: URL). */
+const squareCache = new Map(); // url → Promise<blob url | null>
+function squareArt(url) {
+  if (!squareCache.has(url)) {
+    squareCache.set(url, new Promise((resolve) => {
+      const img = new Image();
+      img.crossOrigin = "anonymous"; // i.ytimg.com allows reading the pixels
+      img.onload = () => {
+        try {
+          const S = 512, side = Math.min(img.naturalWidth, img.naturalHeight);
+          const c = document.createElement("canvas");
+          c.width = c.height = S;
+          c.getContext("2d").drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, S, S);
+          c.toBlob((b) => resolve(b ? URL.createObjectURL(b) : null), "image/jpeg", 0.9);
+        } catch { resolve(null); }
+      };
+      img.onerror = () => resolve(null);
+      img.src = url;
+    }));
+    // keep only the recent ones
+    if (squareCache.size > 12) {
+      const [oldUrl, p] = squareCache.entries().next().value;
+      squareCache.delete(oldUrl);
+      p.then((u) => u && setTimeout(() => URL.revokeObjectURL(u), 60000));
+    }
+  }
+  return squareCache.get(url);
+}
+
+function prepareLockArt(track) {
+  hiResArt(track).then(squareArt).then((sq) => {
+    if (!sq || track.squareArt === sq) return;
+    track.squareArt = sq;
+    player?.refreshMetadata(track);
+  });
+}
+
 // ---------- rendering ----------
 function renderNow(track) {
   const title = track ? track.title : "ยังไม่มีเพลง";
@@ -224,8 +261,12 @@ function renderNow(track) {
     track.art = url; // the lock screen picks this up too
     if (player?.queue.current() === track) showArt(url);
   });
+  prepareLockArt(track);
   const next = player?.queue.peekNext();
-  if (next) hiResArt(next).then((url) => (next.art = url)); // ready before the mix
+  if (next) { // ready before the mix
+    hiResArt(next).then((url) => (next.art = url));
+    prepareLockArt(next);
+  }
 }
 
 function trackRow(t, i) {

@@ -3,7 +3,7 @@
 // Transitions (see planTransition) are scheduled on the audio thread (AudioParam automation)
 // and driven by media events, which keep firing while the phone is locked.
 
-import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo, planTransition, planSkip, AUTOMIX_BLEND } from "./mixer.js?v=19";
+import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo, planTransition, planSkip, AUTOMIX_BLEND } from "./mixer.js?v=20";
 
 const EQ = { low: ["lowshelf", 150], mid: ["peaking", 1000], high: ["highshelf", 5000] };
 const BASS_KILL_DB = -26;
@@ -567,14 +567,21 @@ export class Player extends EventTarget {
     if (d.dj && d.track === t) this.#emit("dj", { track: t, dj: d.dj });
   }
 
+  /** Call when the track's lock-screen artwork became available (it's prepared asynchronously). */
+  refreshMetadata(track) {
+    if (track && track === this.queue.current()) this.#setMetadata(track);
+  }
+
   #setMetadata(t) {
     if (!("mediaSession" in navigator) || !t) return;
-    navigator.mediaSession.metadata = new MediaMetadata({
-      title: t.title, artist: t.channel,
-      artwork: t.art && t.art !== t.thumbnail
+    // A square picture gets the big artwork on the iOS lock screen; YouTube's 16:9 thumbnails
+    // are shown small in a wide box. `squareArt` is a centre crop made by the page.
+    const artwork = t.squareArt
+      ? [{ src: t.squareArt, sizes: "512x512", type: "image/jpeg" }]
+      : t.art && t.art !== t.thumbnail
         ? [{ src: t.art, sizes: "1280x720", type: "image/jpeg" }, { src: t.thumbnail, sizes: "320x180", type: "image/jpeg" }]
-        : [{ src: t.thumbnail, sizes: "320x180", type: "image/jpeg" }],
-    });
+        : [{ src: t.thumbnail, sizes: "320x180", type: "image/jpeg" }];
+    navigator.mediaSession.metadata = new MediaMetadata({ title: t.title, artist: t.channel, artwork });
   }
 
   #updatePosition() {

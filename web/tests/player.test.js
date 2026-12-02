@@ -332,6 +332,16 @@ test("lock screen says paused when the user pauses", async () => {
   assert.equal(fakeSession.playbackState, "paused");
 });
 
+test("lock screen uses the square artwork once it's ready", async () => {
+  const { p } = await playing(makeApi());
+  const t = p.queue.current();
+  t.squareArt = "blob:square-a";
+  p.refreshMetadata(t);
+  assert.deepEqual(fakeSession.metadata.artwork.map((a) => [a.src, a.sizes]), [["blob:square-a", "512x512"]]);
+  p.refreshMetadata(p.queue.peekNext()); // not the current track: ignored
+  assert.equal(fakeSession.metadata.title, "A");
+});
+
 test("lock screen buttons are (re)registered once audio actually starts", async () => {
   const { p } = await playing(makeApi());
   fakeSession.handlers = {};
