@@ -14,7 +14,10 @@ NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"]
 # Krumhansl–Kessler key profiles
 MAJOR = np.array([6.35, 2.23, 3.48, 2.33, 4.38, 4.09, 2.52, 5.19, 2.39, 3.66, 2.29, 2.88])
 MINOR = np.array([6.33, 2.68, 3.52, 5.38, 2.60, 3.53, 2.54, 4.75, 3.98, 2.69, 3.34, 3.17])
-EMPTY = {"bpm": None, "beats": [], "downbeat": 0, "key": None, "camelot": None}
+EMPTY = {"bpm": None, "beats": [], "downbeat": 0, "key": None, "camelot": None, "intro": None, "outro": None}
+VERSION = 2  # bump when the analysis changes so cached results are redone
+INTRO_DB = 12.0  # an intro quieter than the song body by this much (talk, ambience) is skipped
+OUTRO_DB = 8.0  # once the song stays this far below its body, it is fading out
 
 
 def camelot(pc: int, mode: str) -> str:
@@ -94,6 +97,25 @@ def _downbeat(sr: int, beat_times: np.ndarray, chroma: np.ndarray, bass: np.ndar
     return int(np.argmax(phases))
 
 
+def _sections(y: np.ndarray, sr: int) -> tuple[float, float]:
+    """(intro, outro) in seconds: where the song's body starts (after a quiet talky/ambient intro)
+    and the last moment it plays near full level (before a fade-out or quiet tail)."""
+    import librosa
+
+    rms = librosa.feature.rms(y=y, frame_length=2048, hop_length=HOP)[0]
+    db = librosa.amplitude_to_db(np.maximum(rms, 1e-6))
+    win = max(1, int(2.0 * sr / HOP))  # 2 s moving average
+    padded = np.pad(db, (win // 2, win - 1 - win // 2), mode="edge")  # zero padding would read as 0 dB
+    smooth = np.convolve(padded, np.ones(win) / win, mode="valid")
+    body = float(np.percentile(smooth, 75))
+    loud = np.flatnonzero(smooth >= body - OUTRO_DB)
+    started = np.flatnonzero(smooth >= body - INTRO_DB)
+    t = librosa.frames_to_time(np.arange(smooth.size), sr=sr, hop_length=HOP)
+    intro = float(t[started[0]]) if started.size else 0.0
+    outro = float(t[loud[-1]]) if loud.size else float(y.size / sr)
+    return round(max(0.0, intro - 0.5 * win * HOP / sr), 3), round(outro, 3)
+
+
 def analyze_dj(y: np.ndarray, sr: int) -> dict:
     import librosa
 
@@ -111,12 +133,15 @@ def analyze_dj(y: np.ndarray, sr: int) -> dict:
     bpm = 60.0 / float(np.polyfit(np.arange(beat_times.size), beat_times, 1)[0])
     chroma = librosa.feature.chroma_cqt(y=y, sr=sr, hop_length=HOP)
     pc, mode = estimate_key(chroma.mean(axis=1))
+    intro, outro = _sections(y, sr)
     return {
         "bpm": round(bpm, 2),
         "beats": [round(float(t), 3) for t in beat_times],
         "downbeat": _downbeat(sr, beat_times, chroma, bass),
         "key": f"{NAMES[pc]} {mode}",
         "camelot": camelot(pc, mode),
+        "intro": intro,
+        "outro": outro,
     }
 
 

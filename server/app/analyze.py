@@ -25,12 +25,14 @@ def dj_analysis(path: Path) -> dict:
     sidecar = path.with_name(path.stem + ".dj.json")
     if sidecar.exists():
         try:
-            return json.loads(sidecar.read_text(encoding="utf-8"))
+            cached = json.loads(sidecar.read_text(encoding="utf-8"))
+            if cached.pop("v", None) == dj.VERSION:
+                return cached
         except ValueError:
             pass
     info = dj.analyze_file(path, find_ffmpeg())
     if info.get("bpm") is not None:
-        sidecar.write_text(json.dumps(info), encoding="utf-8")
+        sidecar.write_text(json.dumps({"v": dj.VERSION, **info}), encoding="utf-8")
     return info
 
 

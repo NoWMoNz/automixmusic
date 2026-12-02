@@ -63,3 +63,12 @@ def test_eviction_removes_dj_sidecar(tmp_path):
     time.sleep(0.02)
     asyncio.run(cache.ensure("bbbbbbbbbbb"))
     assert not (tmp_path / f"{A}.dj.json").exists()
+
+
+def test_dj_analysis_from_an_older_version_is_redone(tmp_path, monkeypatch):
+    monkeypatch.setattr(an, "find_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(an.dj, "analyze_file", lambda p, ff: dict(FAKE))
+    src = tmp_path / f"{A}.m4a"
+    src.write_bytes(b"x")
+    (tmp_path / f"{A}.dj.json").write_text(json.dumps({**FAKE, "camelot": "OLD"}))
+    assert an.dj_analysis(src)["camelot"] == "8A"
