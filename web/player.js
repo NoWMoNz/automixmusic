@@ -3,7 +3,7 @@
 // Transitions (see planTransition) are scheduled on the audio thread (AudioParam automation)
 // and driven by media events, which keep firing while the phone is locked.
 
-import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo, planTransition, planSkip, AUTOMIX_BLEND } from "./mixer.js?v=20";
+import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo, planTransition, planSkip, AUTOMIX_BLEND } from "./mixer.js?v=21";
 
 const EQ = { low: ["lowshelf", 150], mid: ["peaking", 1000], high: ["highshelf", 5000] };
 const BASS_KILL_DB = -26;
@@ -57,23 +57,26 @@ export class Player extends EventTarget {
   }
 
   pause() {
+    this.skip = null;
     if (this.mix) this.#finishMix();
     for (const d of this.decks) d.audio.pause();
   }
 
+  /**
+   * Skip forward. While playing, the song that's on never stops: the target is loaded into the
+   * silent deck and mixed in as soon as it can play (stopping and restarting the audible element
+   * left a silent gap while the new track downloaded, and upsets the iOS lock screen).
+   * Pressing again while it loads moves the target one further.
+   */
   async next() {
-    if (!this.queue.peekNext()) return;
-    const idle = this.idleDeck;
-    if (this.playing && !this.mix && idle.track === this.queue.peekNext() && !idle.failed && !idle.pending) {
-      const out = this.activeDeck;
-      const outInfo = out.info ?? normalizeInfo(null, out.audio.duration || 0);
-      this.#startMix(planSkip({ info: outInfo, dj: out.dj }, { info: idle.info, dj: idle.dj },
-                              { mode: this.mode, fadeSec: this.fadeSec, now: out.audio.currentTime }));
-    } else {
+    const target = this.queue.after(this.skip ? this.skip.target : this.queue.current());
+    if (!target) return;
+    if (!this.playing) { // nothing audible to keep going: just move there
       if (this.mix) this.#finishMix();
-      this.queue.next();
-      await this.#hardStart();
+      this.queue.jump(this.queue.tracks.indexOf(target));
+      return this.#hardStart();
     }
+    return this.#skipTo(target);
   }
 
   async prev() {
@@ -86,6 +89,8 @@ export class Player extends EventTarget {
   }
 
   async jump(i) {
+    const target = this.queue.tracks[i];
+    if (this.playing && target && target !== this.queue.current()) return this.#skipTo(target);
     if (this.mix) this.#finishMix();
     this.queue.jump(i);
     await this.#hardStart();
@@ -124,6 +129,7 @@ export class Player extends EventTarget {
 
   /** Replace the queue (new playlist). Stops playback; call play() from a tap afterwards. */
   setQueue(queue, api = this.api) {
+    this.skip = null;
     if (this.mix) this.#finishMix();
     this.api = api;
     for (const d of this.decks) { d.audio.pause(); this.#load(d, null); }
@@ -317,7 +323,54 @@ export class Player extends EventTarget {
     this.#emitState();
   }
 
+  /** Load `target` into the silent deck (keeping the audible one playing), then mix into it. */
+  async #skipTo(target) {
+    if (this.mix) this.#finishMix();
+    const idle = this.idleDeck;
+    const token = { target };
+    this.skip = token;
+    if (idle.track !== target || idle.pending || idle.failed) this.#load(idle, target, { stream: true });
+    this.#standby(idle); // running silently, so it buffers and iOS lets it be heard later
+    if (!(idle.srcTrack === target && idle.audio.readyState >= 2)) {
+      this.#emit("skipwait", { to: target });
+      const ok = await this.#canPlay(idle, target);
+      if (this.skip !== token) return; // another skip, a pause or a new track took over
+      if (!ok) {
+        this.skip = null;
+        try { await this.api.health(); } catch { return; } // server gone: #onError reports it
+        this.#emit("error", { track: target, message: "โหลดเพลงไม่ได้" });
+        this.queue.remove(target);
+        return this.next();
+      }
+    }
+    this.skip = null;
+    if (!this.playing) return;
+    const out = this.activeDeck;
+    const outInfo = out.info ?? normalizeInfo(null, out.audio.duration || 0);
+    this.#startMix(planSkip({ info: outInfo, dj: out.dj }, { info: idle.info, dj: idle.dj },
+                            { mode: this.mode, fadeSec: this.fadeSec, now: out.audio.currentTime }));
+  }
+
+  /** Resolves true once `deck` can play `track`, false if it errors (or not ready after 20 s). */
+  #canPlay(deck, track) {
+    return new Promise((resolve) => {
+      const a = deck.audio;
+      const finish = (ok) => {
+        clearTimeout(timer);
+        a.removeEventListener("canplay", yes);
+        a.removeEventListener("error", no);
+        resolve(ok);
+      };
+      const yes = () => { if (deck.srcTrack === track && !deck.pending) finish(true); };
+      const no = () => finish(false);
+      a.addEventListener("canplay", yes);
+      a.addEventListener("error", no);
+      const timer = setTimeout(() => finish(deck.srcTrack === track && a.readyState >= 2), 20000);
+    });
+  }
+
   #prefetch(force = false) {
+    if (this.skip) return; // the silent deck is busy loading the skip target
     const nxt = this.queue.peekNext();
     const idle = this.idleDeck;
     if (force || idle.track !== nxt || idle.failed) this.#load(idle, nxt);
@@ -343,6 +396,7 @@ export class Player extends EventTarget {
   }
 
   async #hardStart() {
+    this.skip = null;
     this.#ensureContext();
     const d = this.activeDeck;
     d.audio.pause(); // the idle deck keeps its standby; #prefetch below reloads it if needed
@@ -376,7 +430,7 @@ export class Player extends EventTarget {
         if (info && a.currentTime >= info.end) a.currentTime = info.start;
         return;
       }
-      if (!info) return;
+      if (!info || this.skip) return; // a skip is loading: it does the mixing
       const plan = this.#currentPlan();
       const startAt = plan ? plan.outStart
         : this.mode === "off" ? info.end
@@ -474,23 +528,46 @@ export class Player extends EventTarget {
     inc.audio.currentTime = plan.inStart + late * plan.rate;
     this.mix = { out, inc, type: plan.type, len: plan.len, inStart: plan.inStart, outStart: plan.outStart, rate: plan.rate };
     this.plan = null;
-    this.queue.next();
+    if (this.queue.peekNext() === inc.track) this.queue.next();
+    else this.queue.jump(this.queue.tracks.indexOf(inc.track)); // a skip further ahead / from the list
     this.active = inc.n;
     this.#emit("mix", { len: remaining, type: plan.type, bars: plan.bars, from: out.track, to: inc.track });
     this.#announce();
 
     if (!this.ctx) { inc.audio.play(); out.audio.pause(); this.mix = null; return; }
-    const now = this.ctx.currentTime;
-    const gOut = out.gain.gain.value || 1;
-    const gIn = gainFor(inc.info?.loudness ?? null);
-    for (const p of [out.gain.gain, inc.gain.gain]) p.cancelScheduledValues(now);
-    this.#resetFx(inc);
-    this.#resetFx(out);
-    if (plan.type === "beatmatch") this.#scheduleBeatmatch(out, inc, gOut, gIn, now, remaining, plan.swapAt - late);
-    else if (plan.type === "blend") this.#scheduleBlend(out, inc, gOut, gIn, now, remaining);
-    else this.#scheduleFade(out, inc, gOut, gIn, now, remaining);
     // Normally already running in standby; start it only if it wasn't (e.g. not loaded in time).
     if (inc.audio.paused) inc.audio.play().catch((e) => this.#playFailed(inc.track, e));
+    const mix = this.mix;
+    const gOut = out.gain.gain.value || 1;
+    const gIn = gainFor(inc.info?.loudness ?? null);
+    const schedule = (waited) => {
+      if (this.mix !== mix) return; // finished or replaced meanwhile
+      const now = this.ctx.currentTime;
+      const len = Math.max(0.05, remaining - waited);
+      for (const p of [out.gain.gain, inc.gain.gain]) p.cancelScheduledValues(now);
+      this.#resetFx(inc);
+      this.#resetFx(out);
+      if (plan.type === "beatmatch") this.#scheduleBeatmatch(out, inc, gOut, gIn, now, len, plan.swapAt - late - waited);
+      else if (plan.type === "blend") this.#scheduleBlend(out, inc, gOut, gIn, now, len);
+      else this.#scheduleFade(out, inc, gOut, gIn, now, len);
+    };
+    // Safari keeps playing the old spot for a moment after a seek; fading the incoming in during
+    // that moment sounds like the new song jumping back. Keep it silent until the seek lands.
+    if (inc.audio.seeking) {
+      this.#setGain(inc, 0);
+      const t0 = performance.now();
+      let done = false;
+      const go = () => {
+        if (done) return;
+        done = true;
+        inc.audio.removeEventListener("seeked", go);
+        schedule((performance.now() - t0) / 1000);
+      };
+      inc.audio.addEventListener("seeked", go);
+      setTimeout(go, 400);
+    } else {
+      schedule(0);
+    }
   }
 
   /** Plain equal-power crossfade (Apple Music's "Crossfade"). */

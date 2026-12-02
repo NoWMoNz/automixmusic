@@ -29,6 +29,22 @@ export class Queue {
     return i < 0 ? null : this.tracks[i];
   }
 
+  /** Drop a track that isn't the current one (e.g. it can't be played). */
+  remove(track) {
+    const i = this.tracks.indexOf(track);
+    if (i < 0 || i === this.index) return;
+    this.tracks.splice(i, 1);
+    if (i < this.index) this.index--;
+  }
+
+  /** The track after `track` in play order (wraps with repeat all), or null. */
+  after(track) {
+    const i = this.tracks.indexOf(track);
+    if (i < 0) return null;
+    if (i + 1 < this.tracks.length) return this.tracks[i + 1];
+    return this.repeat === "all" && this.tracks.length > 1 ? this.tracks[0] : null;
+  }
+
   /** Drop the upcoming track (e.g. it can't be played). */
   removeNext() {
     const i = this.#ahead(1);

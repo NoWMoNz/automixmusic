@@ -1,12 +1,12 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=20";
-import { Queue } from "./queue.js?v=20";
-import { Player } from "./player.js?v=20";
-import { Slider } from "./slider.js?v=20";
-import { Sheet } from "./sheet.js?v=20";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=21";
+import { Queue } from "./queue.js?v=21";
+import { Player } from "./player.js?v=21";
+import { Slider } from "./slider.js?v=21";
+import { Sheet } from "./sheet.js?v=21";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=20");
+  const { installDebug } = await import("./debug.js?v=21");
   installDebug(() => player);
 }
 
@@ -386,6 +386,8 @@ function createPlayer(q) {
       anim(badge, [{ opacity: 0, transform: "scale(.8)" }, { opacity: 1, transform: "none" }], { duration: 380 });
     } else badge.hidden = !badge.textContent;
   });
+  // A skip whose next song isn't loaded yet: the current song keeps playing meanwhile.
+  player.addEventListener("skipwait", (e) => toast(`กำลังโหลด ${e.detail.to.title}…`));
   player.addEventListener("mixend", () => {
     $("mixBadge").hidden = true;
     renderNow(player.queue.current());

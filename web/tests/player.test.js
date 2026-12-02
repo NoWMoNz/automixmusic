@@ -27,7 +27,7 @@ class FakeAudio extends EventTarget {
   }
   setAttribute() {}
   removeAttribute(k) { if (k === "src") this.src = ""; }
-  load() {}
+  load() { this.readyState = 0; }
   play() {
     this.playLog.push({ muted: this.muted, src: this.src });
     callOrder.push(this.muted ? "unlock.play" : "audio.play");
@@ -87,9 +87,17 @@ function makeApi(infos = {}, { healthy = true, prefix = "u", djs = {} } = {}) {
   };
 }
 
+/** Reorder so `id` comes next and let the player re-prepare its silent deck. */
+function makeNext(p, id) {
+  const q = p.queue;
+  const t = q.tracks.splice(q.tracks.findIndex((x) => x.id === id), 1)[0];
+  q.tracks.splice(q.index + 1, 0, t);
+  p.queueChanged();
+}
+
 function record(p) {
   const ev = [];
-  for (const t of ["track", "error", "mix", "mixend", "offline", "state"]) p.addEventListener(t, (e) => ev.push([t, e.detail]));
+  for (const t of ["track", "error", "mix", "mixend", "offline", "state", "skipwait"]) p.addEventListener(t, (e) => ev.push([t, e.detail]));
   return ev;
 }
 
@@ -157,9 +165,13 @@ test("play() rejected with AbortError does not report an error", async () => {
 // ---------- jump / prev during a mix (review #11) ----------
 test("jump during a mix ends the mix first", async () => {
   const { p, ev } = await mixing(makeApi());
-  await p.jump(3);
-  assert.equal(p.mix, null);
-  assert.ok(ev.some(([t]) => t === "mixend"));
+  const done = p.jump(3);
+  await flush();
+  p.idleDeck.audio.readyState = 4;
+  p.idleDeck.audio.fire("canplay");
+  await done;
+  assert.ok(ev.some(([t]) => t === "mixend"), "the running mix was finished first");
+  assert.equal(p.mix?.inc.track.id, "d", "then d is mixed in");
   assert.equal(p.queue.current().id, "d");
 });
 
@@ -382,7 +394,7 @@ test("while the next track downloads, the idle deck is left running untouched", 
   api.blockAudio = true;
   FakeAudio.stateLog.length = 0;
   const srcBefore = idle.audio.src;
-  p.jump(2); // a → c: idle must switch from b to d, which isn't in memory yet
+  makeNext(p, "d"); // idle must switch from b to d, which isn't in memory yet
   await flush();
   assert.equal(p.idleDeck.audio.src, srcBefore, "old track keeps playing silently until d is ready");
   assert.ok(!FakeAudio.stateLog.some(([op, el]) => op === "pause" && el === p.idleDeck.audio), "idle not paused while waiting");
@@ -397,7 +409,7 @@ test("no mix starts while the next track is still downloading", async () => {
   const { p } = await playing(api);
   await flush();
   api.blockAudio = true;
-  p.jump(2); // idle now needs d, which nothing has downloaded yet (c already was, as "after next")
+  makeNext(p, "d"); // idle now needs d, which nothing has downloaded yet (c already was, as "after next")
   await flush();
   assert.equal(p.idleDeck.pending, true, "setup: d still downloading");
   const out = p.activeDeck;
@@ -569,6 +581,100 @@ test("skip button with crossfade mode → plain short fade", async () => {
   out.audio.currentTime = 50;
   await p.next();
   assert.equal(ev.find(([t]) => t === "mix")[1].type, "fade");
+});
+
+// ---------- skipping never silences the playing song ----------
+const pausesOf = (el) => FakeAudio.stateLog.filter(([op, e]) => op === "pause" && e === el).length;
+
+test("skip while the next track is still downloading: song keeps playing, next mixes in once it can play", async () => {
+  const api = makeApi();
+  api.blockAudio = true; // in-memory copies never finish: like a slow phone connection
+  const { p, ev } = await playing(api);
+  const audible = p.activeDeck.audio;
+  FakeAudio.stateLog.length = 0;
+  const done = p.next();
+  await flush();
+  assert.equal(pausesOf(audible), 0, "the playing song is not stopped");
+  assert.equal(p.queue.current().id, "a");
+  assert.equal(p.mix, null);
+  const idle = p.idleDeck;
+  assert.equal(idle.audio.src, "u/b", "next track streams into the silent deck");
+  assert.ok(ev.some(([t, d]) => t === "skipwait" && d.to.id === "b"));
+  idle.audio.readyState = 4;
+  idle.audio.fire("canplay");
+  await done;
+  assert.ok(p.mix, "mixes in once it can play");
+  assert.equal(p.queue.current().id, "b");
+  assert.equal(pausesOf(audible), 0);
+});
+
+test("pressing skip again while waiting moves the target one further", async () => {
+  const api = makeApi();
+  api.blockAudio = true;
+  const { p } = await playing(api);
+  const first = p.next();
+  await flush();
+  const second = p.next();
+  await flush();
+  const idle = p.idleDeck;
+  assert.equal(idle.audio.src, "u/c");
+  idle.audio.readyState = 4;
+  idle.audio.fire("canplay");
+  await Promise.all([first, second]);
+  assert.equal(p.queue.current().id, "c");
+  assert.ok(p.mix);
+});
+
+test("skipping again during a skip-mix never pauses the audible deck", async () => {
+  const api = makeApi();
+  const { p } = await playing(api);
+  await flush();
+  p.idleDeck.audio.readyState = 4;
+  await p.next(); // a → b, mixing
+  assert.ok(p.mix);
+  const audible = p.activeDeck.audio;
+  FakeAudio.stateLog.length = 0;
+  const done = p.next(); // b → c while still mixing
+  await flush();
+  assert.equal(pausesOf(audible), 0);
+  p.idleDeck.audio.readyState = 4;
+  p.idleDeck.audio.fire("canplay");
+  await done;
+  assert.equal(p.queue.current().id, "c");
+  assert.equal(pausesOf(audible), 0);
+});
+
+test("a broken track met while skipping is dropped and the skip goes on to the next one", async () => {
+  const api = makeApi();
+  api.blockAudio = true;
+  const { p } = await playing(api);
+  const done = p.next();
+  await flush();
+  p.idleDeck.failed = true;
+  p.idleDeck.audio.fire("error");
+  await flush(); await flush();
+  assert.ok(!p.queue.tracks.some((t) => t.id === "b"), "broken track dropped");
+  assert.equal(p.idleDeck.audio.src, "u/c");
+  p.idleDeck.audio.readyState = 4;
+  p.idleDeck.audio.fire("canplay");
+  await done;
+  await flush();
+  assert.equal(p.queue.current().id, "c");
+});
+
+test("the incoming song stays silent until its seek has landed (no jump-back heard)", async () => {
+  const api = makeApi();
+  const { p } = await playing(api);
+  await flush();
+  const idle = p.idleDeck;
+  idle.audio.readyState = 4;
+  idle.audio.seeking = true; // Safari: the jump to the start point hasn't happened yet
+  await p.next();
+  const rises = () => idle.gain.gain.events.filter(([k]) => k === "curve").length;
+  assert.equal(rises(), 0, "not faded in yet");
+  idle.audio.seeking = false;
+  idle.audio.fire("seeked");
+  assert.equal(rises(), 1, "fades in once the seek landed");
 });
 
 // ---------- start faster: warm the first tracks as soon as a playlist is set ----------

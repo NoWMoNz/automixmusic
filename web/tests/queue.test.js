@@ -104,3 +104,21 @@ test("removeNext at the end with repeat all drops the first track and keeps the 
   assert.deepEqual(ids(q), ["id1", "id2"]);
   assert.equal(q.current().id, "id2");
 });
+
+test("after() follows play order and wraps only with repeat all", () => {
+  const q = new Queue(T(3));
+  assert.equal(q.after(q.tracks[0]).id, "id1");
+  assert.equal(q.after(q.tracks[2]), null);
+  q.setRepeat("all");
+  assert.equal(q.after(q.tracks[2]).id, "id0");
+});
+
+test("remove() drops a track but never the current one", () => {
+  const q = new Queue(T(4));
+  q.jump(2);
+  q.remove(q.tracks[0]);
+  assert.deepEqual(ids(q), ["id1", "id2", "id3"]);
+  assert.equal(q.current().id, "id2");
+  q.remove(q.current());
+  assert.equal(q.tracks.length, 3);
+});
