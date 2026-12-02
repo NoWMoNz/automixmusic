@@ -1,12 +1,12 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=18";
-import { Queue } from "./queue.js?v=18";
-import { Player } from "./player.js?v=18";
-import { Slider } from "./slider.js?v=18";
-import { Sheet } from "./sheet.js?v=18";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=19";
+import { Queue } from "./queue.js?v=19";
+import { Player } from "./player.js?v=19";
+import { Slider } from "./slider.js?v=19";
+import { Sheet } from "./sheet.js?v=19";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=18");
+  const { installDebug } = await import("./debug.js?v=19");
   installDebug(() => player);
 }
 
@@ -149,8 +149,50 @@ function swapLayer(box, url, make, duration) {
   img.src = url;
 }
 
+/*
+ * iOS 26 (home-screen app) leaves a strip at the very bottom that no element paints, only the
+ * page's own background colour. Keep that colour equal to the bottom of the backdrop: the art's
+ * average colour, saturated and darkened the way the backdrop's blur + scrim do it.
+ */
+const EMPTY_BOTTOM = [11, 11, 13]; // #1c1c22 under the scrim
+function paintBottom(rgb) {
+  const css = `rgb(${rgb.map((v) => Math.round(v)).join(", ")})`;
+  document.documentElement.style.setProperty("--floor", css);
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", css);
+}
+function artTone(url) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous"; // i.ytimg.com allows it, so the pixels can be read
+    img.onload = () => {
+      try {
+        const c = document.createElement("canvas");
+        c.width = c.height = 16;
+        const g = c.getContext("2d");
+        g.drawImage(img, 0, 0, 16, 16);
+        const d = g.getImageData(0, 0, 16, 16).data;
+        let r = 0, gr = 0, b = 0;
+        for (let i = 0; i < d.length; i += 4) { r += d[i]; gr += d[i + 1]; b += d[i + 2]; }
+        const n = d.length / 4;
+        const avg = [r / n, gr / n, b / n];
+        const grey = (avg[0] + avg[1] + avg[2]) / 3;
+        const sat = avg.map((v) => Math.max(0, Math.min(255, grey + (v - grey) * 1.6))); // saturate(1.6)
+        resolve(sat.map((v) => v * 0.4)); // the scrim leaves ~40% of the light at the bottom
+      } catch { resolve(EMPTY_BOTTOM); }
+    };
+    img.onerror = () => resolve(EMPTY_BOTTOM);
+    img.src = url;
+  });
+}
+
+let toneFor = "";
 function showArt(url) {
   const css = url ? `url("${url}")` : "";
+  if (url !== toneFor) {
+    toneFor = url;
+    if (!url) paintBottom(EMPTY_BOTTOM);
+    else artTone(url).then((rgb) => { if (toneFor === url) paintBottom(rgb); });
+  }
   swapLayer($("cover"), url, () => {
     const d = document.createElement("div");
     d.className = "art";

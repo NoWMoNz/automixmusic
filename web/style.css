@@ -16,7 +16,15 @@
 * { box-sizing: border-box; }
 
 html, body { margin: 0; color: var(--text); height: 100%; }
-html { background: var(--base); } /* body stays transparent so the backdrop (z-index -1) shows */
+/* body stays transparent so the backdrop (z-index -1) shows. The html colour is what iOS shows in
+   the strip below the page in home-screen mode; app.js keeps it matched to the backdrop's bottom. */
+@property --floor { syntax: "<color>"; inherits: true; initial-value: rgb(11, 11, 13); }
+html { --floor: rgb(11, 11, 13); background-color: var(--floor); transition: --floor 1.2s ease-in-out; }
+/* the backdrop fades into exactly that colour at the screen's bottom edge, so there's no seam */
+.floor {
+  position: fixed; left: 0; right: 0; bottom: -100px; height: 240px; z-index: -1; pointer-events: none;
+  background: linear-gradient(180deg, transparent 0, var(--floor) calc(100% - 100px), var(--floor) 100%);
+}
 
 body {
   /* SF on Apple devices (Thai falls back to the system Thai face, as in Apple Music), Anuphan elsewhere */

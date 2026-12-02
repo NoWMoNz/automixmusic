@@ -3,7 +3,7 @@
 // Transitions (see planTransition) are scheduled on the audio thread (AudioParam automation)
 // and driven by media events, which keep firing while the phone is locked.
 
-import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo, planTransition, planSkip, AUTOMIX_BLEND } from "./mixer.js?v=18";
+import { gainFor, mixLength, mixStartAt, equalPowerCurves, normalizeInfo, planTransition, planSkip, AUTOMIX_BLEND } from "./mixer.js?v=19";
 
 const EQ = { low: ["lowshelf", 150], mid: ["peaking", 1000], high: ["highshelf", 5000] };
 const BASS_KILL_DB = -26;
