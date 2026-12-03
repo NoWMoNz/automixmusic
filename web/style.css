@@ -9,7 +9,7 @@
   --sheet: rgba(38, 38, 44, .78);
   --ease-spring: cubic-bezier(.3, 1.25, .5, 1);
   --ease-ios: cubic-bezier(.32, .72, 0, 1);
-  --pad: 28px;
+  --pad: 32px; /* Apple Music's side margin */
   color-scheme: dark;
 }
 
@@ -85,21 +85,43 @@ button:disabled { cursor: default; opacity: .4; }
 body:not(.is-playing) .bd i { animation-play-state: paused; }
 
 /* ---------- layout: one full-screen Now Playing view ---------- */
+/*
+ * Positions measured off Apple Music's Now Playing (iPhone, 402×874 pt): the artwork starts 40pt
+ * under the status bar and is as wide as the column, the title block's middle sits 38 + 26pt
+ * under it, the scrubber 5pt under that. Below the times the three gaps (to the play button, the
+ * volume and the bottom row) are 29 : 43.4 : 12.7 when the page reaches the screen's bottom edge,
+ * with the bottom row's box ending 9.5pt above the home-indicator inset. On a shorter page the
+ * gaps shrink in that ratio instead.
+ *
+ * --below: the strip of screen under the page. iOS 26 home-screen apps end the page well above the
+ * screen's bottom edge, yet env(safe-area-inset-bottom) still reports the full inset; app.js
+ * measures the strip so the bottom row can sit right at the page's edge there (its empty lower
+ * half may hang past it; the icon stays inside).
+ */
 .app {
+  --col: calc(min(100vw, 480px) - 2 * var(--pad)); /* column width = full artwork size */
+  --bottom: max(-8px, calc(env(safe-area-inset-bottom) + 9.5px - var(--below, 0px)));
+  /* what's left for the three gaps: the page minus the top, artwork, title block, scrubber and
+     times (143.4), play row, volume and bottom row (162), and the bottom margin */
+  --free: calc(100dvh - env(safe-area-inset-top) - 40px - var(--col) - 305.4px - var(--bottom));
+  --g1: max(10px, var(--free) * .341);
+  --g2: max(12px, var(--free) * .51);
+  --g3: max(4px, var(--free) * .149);
   height: 100%; height: 100dvh;
   max-width: 480px; margin: 0 auto;
-  /* --sab: app.js lowers it when iOS already keeps the page above the home indicator */
-  padding: calc(env(safe-area-inset-top) + 18px) calc(env(safe-area-inset-right) + var(--pad))
-           calc(var(--sab, env(safe-area-inset-bottom)) + 10px) calc(env(safe-area-inset-left) + var(--pad));
+  padding: calc(env(safe-area-inset-top) + 40px) calc(env(safe-area-inset-right) + var(--pad))
+           0 calc(env(safe-area-inset-left) + var(--pad));
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  grid-template-rows: auto minmax(0, 1fr) auto auto auto auto auto;
-  grid-template-areas: "notice" "stage" "now" "progress" "controls" "volume" "dock";
+  /* the artwork row gives way first when the page is too short for everything */
+  grid-template-rows: auto minmax(0, var(--col)) auto auto var(--g1) auto var(--g2) auto var(--g3) auto;
+  grid-template-areas: "notice" "stage" "now" "progress" "." "controls" "." "volume" "." "dock";
 }
-/* Up Next (phone): the list takes the artwork's place, title moves above it */
+/* Up Next (phone): the list takes the artwork's place, title moves above it; everything from the
+   scrubber down stays exactly where it was */
 .app.queue-open {
-  grid-template-rows: auto auto minmax(0, 1fr) auto auto auto auto;
-  grid-template-areas: "notice" "now" "stage" "progress" "controls" "volume" "dock";
+  grid-template-rows: auto auto minmax(0, 1fr) auto var(--g1) auto var(--g2) auto var(--g3) auto;
+  grid-template-areas: "notice" "now" "stage" "progress" "." "controls" "." "volume" "." "dock";
 }
 .app.queue-open .stage { display: none; }
 .queue { grid-area: stage; display: none; min-height: 0; }
@@ -120,10 +142,8 @@ body:not(.is-playing) .bd i { animation-play-state: paused; }
 /* ---------- artwork ---------- */
 .stage {
   grid-area: stage; min-height: 0;
-  display: grid; place-items: center; /* any spare height is shared evenly above and below */
+  display: grid; place-items: center;
   container-type: size;
-  /* kept tight so the artwork reaches the full column width, edge-aligned with the sliders */
-  padding: 4px 0 clamp(16px, 3vh, 32px);
 }
 .cover {
   position: relative; overflow: hidden;
@@ -131,7 +151,7 @@ body:not(.is-playing) .bd i { animation-play-state: paused; }
   border-radius: 12px;
   background: rgba(255, 255, 255, .08);
   box-shadow: 0 24px 60px -12px rgba(0, 0, 0, .5), 0 0 0 .5px rgba(255, 255, 255, .08);
-  transform: scale(.8);
+  transform: scale(.765); /* Apple's paused size */
   transition: transform .6s var(--ease-spring), box-shadow .6s;
 }
 .cover .art { position: absolute; inset: 0; background: center / cover no-repeat; }
@@ -142,21 +162,21 @@ body:not(.is-playing) .bd i { animation-play-state: paused; }
 body.is-playing .cover { transform: scale(1); box-shadow: 0 30px 70px -10px rgba(0, 0, 0, .55), 0 0 0 .5px rgba(255, 255, 255, .08); }
 
 /* ---------- title ---------- */
-.now-row { grid-area: now; display: flex; align-items: center; gap: 14px; min-width: 0; padding-bottom: 6px; }
+.now-row { grid-area: now; display: flex; align-items: center; gap: 14px; min-width: 0; height: 52px; margin-top: 38px; }
 .mini-cover {
   display: none; flex: none; width: 64px; height: 64px; border-radius: 8px;
   background: rgba(255, 255, 255, .08) center / cover no-repeat;
   box-shadow: 0 8px 20px -6px rgba(0, 0, 0, .5);
 }
 .app.queue-open .mini-cover { display: block; }
-.app.queue-open .now-row { padding-bottom: 14px; }
+.app.queue-open .now-row { height: auto; margin: -22px 0 14px; }
 .now { flex: 1; min-width: 0; }
 .now h1 {
   margin: 0; font-size: 1.25rem; line-height: 1.3; font-weight: 600;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 .share-btn {
-  flex: none; width: 40px; height: 40px; margin-right: -8px; border-radius: 50%;
+  flex: none; width: 40px; height: 40px; margin-right: -4px; border-radius: 50%; /* centred where Apple's ••• is */
   display: grid; place-items: center; color: var(--text);
   transition: background-color .25s, transform .45s var(--ease-spring), opacity .3s;
 }
@@ -200,7 +220,7 @@ body.is-playing .cover { transform: scale(1); box-shadow: 0 30px 70px -10px rgba
 .slider[aria-disabled="true"] { cursor: default; opacity: .5; pointer-events: none; }
 
 /* ---------- progress ---------- */
-.progress { grid-area: progress; padding-top: 4px; }
+.progress { grid-area: progress; margin-top: 5px; }
 .times {
   display: grid; grid-template-columns: 1fr auto 1fr; align-items: center;
   margin-top: -3px; color: var(--muted); font-size: .75rem; font-weight: 500;
@@ -231,10 +251,7 @@ body.is-playing .cover { transform: scale(1); box-shadow: 0 30px 70px -10px rgba
 
 /* ---------- transport ---------- */
 /* controls and dock share the same three columns, so each dock icon sits under a transport button */
-.controls {
-  grid-area: controls; display: grid; grid-template-columns: repeat(3, 1fr); place-items: center;
-  padding: clamp(6px, 2vh, 24px) 0 clamp(8px, 2.4vh, 28px);
-}
+.controls { grid-area: controls; display: grid; grid-template-columns: repeat(3, 1fr); place-items: center; }
 .controls svg { display: block; fill: currentColor; }
 .skip, .play {
   position: relative; border-radius: 50%; display: grid; place-items: center;
@@ -258,16 +275,19 @@ body.is-playing .cover { transform: scale(1); box-shadow: 0 30px 70px -10px rgba
 @keyframes pulse { 50% { opacity: .5; } }
 
 /* ---------- volume ---------- */
-.volume { grid-area: volume; display: flex; align-items: center; gap: 12px; color: var(--muted); }
+/* speaker glyphs and bar ends where Apple's are: bar from 24.5pt into the column to 34pt short of its end */
+.volume { grid-area: volume; display: flex; align-items: center; color: var(--muted); }
 .volume .slider { flex: 1; }
-.volume svg { width: 18px; height: 18px; flex: none; fill: currentColor; transition: transform .45s var(--ease-ios), color .3s; }
+.volume svg { width: 24px; height: 24px; flex: none; fill: currentColor; transition: transform .45s var(--ease-ios), color .3s; }
+.volume svg:first-child { margin: 0 3px 0 -2.5px; }
+.volume svg:last-child { margin-left: 10px; }
 .volume.is-active { color: var(--text); }
 .volume.is-active svg:first-child { transform: translateX(-3px) scale(1.1); }
 .volume.is-active svg:last-child { transform: translateX(3px) scale(1.1); }
 .volume svg .wave { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; }
 
 /* ---------- dock ---------- */
-.dock { grid-area: dock; display: grid; grid-template-columns: repeat(3, 1fr); justify-items: center; padding: clamp(8px, 2vh, 24px) 0 4px; }
+.dock { grid-area: dock; display: grid; grid-template-columns: repeat(3, 1fr); justify-items: center; margin-bottom: var(--bottom); }
 .dock-btn {
   width: 44px; height: 44px; border-radius: 50%; display: grid; place-items: center;
   color: var(--muted); transition: color .25s, background-color .25s, transform .45s var(--ease-spring);

@@ -1,13 +1,13 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=25";
-import { Queue } from "./queue.js?v=25";
-import { Player } from "./player.js?v=25";
-import { Slider } from "./slider.js?v=25";
-import { Sheet } from "./sheet.js?v=25";
-import { storyImage, catalogSong, songTitle, artistName } from "./share.js?v=25";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=26";
+import { Queue } from "./queue.js?v=26";
+import { Player } from "./player.js?v=26";
+import { Slider } from "./slider.js?v=26";
+import { Sheet } from "./sheet.js?v=26";
+import { storyImage, catalogSong, songTitle, artistName } from "./share.js?v=26";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=25");
+  const { installDebug } = await import("./debug.js?v=26");
   installDebug(() => player);
 }
 
@@ -40,21 +40,19 @@ const anim = (el, frames, opts) => (reduceMotion.matches ? null : el.animate(fra
 /*
  * iOS 26 (home-screen app) ends the page well above the screen's bottom edge, so the home
  * indicator already sits below it, yet env(safe-area-inset-bottom) still reports the full inset.
- * Padding for it again left a big empty band under the dock. Pad only for what still overlaps.
+ * Tell the layout how tall that strip under the page is (--below), so it pads only for what still
+ * overlaps and puts the bottom row where Apple Music's is.
  */
 function fitBottomInset() {
   const root = document.documentElement;
   const portrait = innerHeight > innerWidth;
-  if (!navigator.standalone || !portrait) { root.style.removeProperty("--sab"); return; }
+  if (!navigator.standalone || !portrait) { root.style.removeProperty("--below"); return; }
   const probe = document.createElement("div");
-  probe.style.cssText = "position:fixed;top:0;left:0;width:0;visibility:hidden;pointer-events:none;"
-    + "height:100dvh;padding-bottom:env(safe-area-inset-bottom);box-sizing:content-box";
+  probe.style.cssText = "position:fixed;top:0;left:0;width:0;height:100dvh;visibility:hidden;pointer-events:none";
   document.body.append(probe);
-  const inset = parseFloat(getComputedStyle(probe).paddingBottom) || 0;
-  const pageHeight = probe.clientHeight - inset;
+  const pageHeight = probe.clientHeight;
   probe.remove();
-  const below = Math.max(0, screen.height - pageHeight); // screen strip under the page
-  root.style.setProperty("--sab", `${Math.max(0, inset - below)}px`);
+  root.style.setProperty("--below", `${Math.max(0, screen.height - pageHeight)}px`);
 }
 fitBottomInset();
 addEventListener("resize", fitBottomInset);
