@@ -1,5 +1,5 @@
 // Share the playing song as a 1080×1920 Instagram-story picture: a soft gradient from the
-// artwork's colours, and a white card with the square artwork, the title, the artist and our name.
+// artwork's colours, and a white card with the square artwork, the title, the artist and " music".
 // Web pages can't use Instagram's sticker hand-off (native apps only), so the card is drawn into
 // the picture and sent through the system share sheet, where Instagram → Stories picks it up.
 //
@@ -117,19 +117,25 @@ function artColours(img, sx, sy, side) {
 }
 const rgb = (c, k) => `rgb(${c.map((v) => Math.round(v * k)).join(", ")})`;
 
-/** The red-apple emoji as a flat silhouette in one colour, `size` px square. */
-function appleGlyph(size, colour) {
-  const c = document.createElement("canvas");
-  c.width = c.height = size;
-  const g = c.getContext("2d");
-  g.font = `${Math.round(size * 0.86)}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
-  g.textAlign = "center";
-  g.textBaseline = "middle";
-  g.fillText("\u{1F34E}", size / 2, size / 2 + size * 0.04);
-  g.globalCompositeOperation = "source-in"; // keep the emoji's shape, paint it flat
+// The Apple logo (24×24 box, ~18.6 wide), drawn as a path so it looks the same on every device.
+const APPLE = "M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701";
+
+/** " music": the Apple logo then a heavy lowercase "music", left edge at x, sitting on `baseline`. */
+function musicMark(g, x, baseline, colour) {
+  const h = 44, k = h / 24; // logo height
+  g.save();
   g.fillStyle = colour;
-  g.fillRect(0, 0, size, size);
-  return c;
+  g.translate(x - 2.4 * k, baseline - h + 1);
+  g.scale(k, k);
+  g.fill(new Path2D(APPLE));
+  g.restore();
+  g.save();
+  g.fillStyle = colour;
+  g.font = `800 54px ${FONT}`;
+  g.textBaseline = "alphabetic";
+  if ("letterSpacing" in g) g.letterSpacing = "-1.5px";
+  g.fillText("music", x + (21 - 2.4) * k + 10, baseline); // logo width + a gap
+  g.restore();
 }
 
 /** Draw the story picture. Resolves to a JPEG Blob. */
@@ -175,7 +181,7 @@ export async function storyImage({ title, artist, art }) {
   g.drawImage(img, sx, sy, side, side, ax, ay, aw, aw);
   g.restore();
 
-  // title, artist, our name
+  // title, artist, the mark
   const tx = ax;
   let y = ay + aw + 44;
   g.textBaseline = "top";
@@ -187,11 +193,7 @@ export async function storyImage({ title, artist, art }) {
   g.font = `400 46px ${FONT}`;
   g.fillText(fitText(artist, aw, (s) => g.measureText(s).width), tx, y);
   y += 56 + 26;
-  const grey = "#b4b4b8";
-  g.drawImage(appleGlyph(42, grey), tx - 2, y - 3);
-  g.fillStyle = grey;
-  g.font = `700 38px ${FONT}`;
-  g.fillText("มิกซ์ต่อ", tx + 46, y);
+  musicMark(g, tx, y + 40, "#b4b4b8");
 
   return new Promise((resolve, reject) =>
     c.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/jpeg", 0.92));
