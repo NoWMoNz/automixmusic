@@ -7,7 +7,9 @@
 // looked up in the iTunes catalogue first for its official title, artist and square cover.
 
 const W = 1080, H = 1920;
-const FONT = '-apple-system, BlinkMacSystemFont, "Anuphan", "Noto Sans Thai", system-ui, sans-serif';
+// SF on Apple devices, as on Apple's own card; elsewhere Inter (the closest free face to SF) for
+// Latin and Anuphan for Thai.
+const FONT = '-apple-system, BlinkMacSystemFont, "Inter", "Anuphan", "Noto Sans Thai", system-ui, sans-serif';
 
 /** YouTube channel names → artist names: "Artist - Topic", "ArtistVEVO". */
 export function artistName(channel = "") {
@@ -219,6 +221,9 @@ function drawMark(g, mark, x, baseline, colour) {
 /** Draw the story picture. Resolves to a JPEG Blob. */
 export async function storyImage({ title, artist, art }) {
   const [img, mark] = await Promise.all([load(art), load(MARK)]);
+  try { // fetch the faces the canvas will ask for; a page that hasn't declared them just skips this
+    await Promise.all(["400", "700"].map((w) => document.fonts?.load(`${w} 17px Inter`)));
+  } catch {}
   await document.fonts?.ready;
   const c = document.createElement("canvas");
   c.width = W; c.height = H;
@@ -260,14 +265,19 @@ export async function storyImage({ title, artist, art }) {
   g.drawImage(img, sx, sy, side, side, ax, ay, aw, aw);
   g.restore();
 
-  // title, artist, the mark
-  const fit = (s) => fitText(s, aw, (t) => g.measureText(t).width);
+  // title and artist: iOS's 17pt headline and body lines at 3×. They're drawn at 17px and scaled
+  // up, so iOS uses SF's text cut like Apple's card does; asked for at 50px it would pick the
+  // display cut, which is narrower and tighter.
+  g.save();
+  g.scale(3, 3);
   g.textBaseline = "alphabetic";
   g.fillStyle = "#000";
-  g.font = `700 50px ${FONT}`;
-  g.fillText(fit(title), ax, cy + titleY);
-  g.font = `400 50px ${FONT}`;
-  g.fillText(fit(artist), ax, cy + artistY);
+  const fit = (s) => fitText(s, aw / 3, (t) => g.measureText(t).width);
+  g.font = `700 ${50 / 3}px ${FONT}`;
+  g.fillText(fit(title), ax / 3, (cy + titleY) / 3);
+  g.font = `400 ${50 / 3}px ${FONT}`;
+  g.fillText(fit(artist), ax / 3, (cy + artistY) / 3);
+  g.restore();
   drawMark(g, mark, ax, cy + markY, "#bbbbbd");
 
   return new Promise((resolve, reject) =>
