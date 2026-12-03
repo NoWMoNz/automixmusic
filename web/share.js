@@ -1,4 +1,5 @@
-// Share the playing song as a 1080×1920 Instagram-story picture: the artwork blurred behind, and a white card with the square artwork, the title, the artist and " music".
+// Share the playing song as a 1080×1920 Instagram-story picture made like Apple Music's: a soft swirl of
+// the artwork behind, and a white card with the square artwork, the title, the artist and " music".
 // Web pages can't use Instagram's sticker hand-off (native apps only), so the card is drawn into
 // the picture and sent through the system share sheet, where Instagram → Stories picks it up.
 //
@@ -104,19 +105,91 @@ function roundRect(g, x, y, w, h, r) {
   g.roundRect ? g.roundRect(x, y, w, h, r) : g.rect(x, y, w, h);
 }
 
-/** The art cropped to fill a w×h frame and heavily blurred: shrunk to a few pixels, then grown
- * back in doubling steps so the smoothing spreads it out evenly (ctx.filter isn't on every Safari). */
-function blurredArt(img, sx, sy, side, w, h) {
-  let cw = side * w / h, ch = side; // cover-crop of the square art
-  let src = document.createElement("canvas");
-  src.width = 4; src.height = 7;
-  let g = src.getContext("2d");
-  g.imageSmoothingQuality = "high";
-  g.drawImage(img, sx + (side - cw) / 2, sy, cw, ch, 0, 0, src.width, src.height);
-  while (src.width < w) {
+/** The art's centre square shrunk to n×n in halving steps, so no detail is lost to aliasing. */
+function shrink(img, sx, sy, side, n) {
+  let src = img, x = sx, y = sy, size = side;
+  do {
+    const next = Math.max(n, Math.round(size / 2));
+    const c = document.createElement("canvas");
+    c.width = c.height = next;
+    const g = c.getContext("2d");
+    g.imageSmoothingQuality = "high";
+    g.drawImage(src, x, y, size, size, 0, 0, next, next);
+    src = c; x = y = 0; size = next;
+  } while (size > n);
+  return src;
+}
+
+/** Box blur of RGBA pixels with radius r, along rows then columns. */
+function boxBlur(d, w, h, r) {
+  const line = new Float32Array(Math.max(w, h) * 4);
+  const pass = (count, len, at) => {
+    for (let k = 0; k < count; k++) {
+      for (let i = 0; i < len; i++) for (let ch = 0; ch < 4; ch++) line[i * 4 + ch] = d[at(k, i) + ch];
+      for (let i = 0; i < len; i++) {
+        const o = at(k, i);
+        for (let ch = 0; ch < 4; ch++) {
+          let sum = 0;
+          for (let j = -r; j <= r; j++) sum += line[Math.min(len - 1, Math.max(0, i + j)) * 4 + ch];
+          d[o + ch] = sum / (2 * r + 1);
+        }
+      }
+    }
+  };
+  pass(h, w, (y, x) => (y * w + x) * 4);
+  pass(w, h, (x, y) => (y * w + x) * 4);
+}
+
+// The background is a still of a swirl like the drift behind Now Playing (.bd i in style.css): a
+// few huge, turned copies of the artwork in circles, saturated and blurred. Each layer: centre
+// offset (fraction of the circle), turn (degrees), zoom, opacity. Drawn at 1/24 size and blurred
+// there. The numbers were fitted to an Apple Music story picture so the light falls the same way.
+export const SWIRL = [
+  { x: 0.15, y: -0.58, turn: 54, zoom: 3.11, alpha: 0.88 },
+  { x: 0.52, y: 0.11, turn: 236, zoom: 3.89, alpha: 0.46 },
+  { x: -0.12, y: 0.8, turn: 90, zoom: 2.17, alpha: 0.64 },
+];
+export const DIM = [0.47, 0.19]; // black over it, top and bottom
+export const BLUR = 5; // box-blur radius at 1/24 size, three passes
+
+/** The swirl at 1/24 size (45×80), blurred. `art` is a small square canvas of the artwork. */
+export function swirl(art, layers = SWIRL, blur = BLUR) {
+  const w = Math.round(W / 24), h = Math.round(H / 24);
+  const c = document.createElement("canvas");
+  c.width = w; c.height = h;
+  const g = c.getContext("2d", { willReadFrequently: true });
+  g.fillStyle = "#1c1c22";
+  g.fillRect(0, 0, w, h);
+  const d = 0.46 * Math.max(w, h);
+  for (const l of layers) {
+    g.save();
+    g.globalAlpha = l.alpha;
+    g.translate(w / 2 + l.x * d, h / 2 + l.y * d);
+    g.rotate((l.turn * Math.PI) / 180);
+    g.scale(l.zoom, l.zoom);
+    g.beginPath();
+    g.arc(0, 0, d / 2, 0, 2 * Math.PI);
+    g.clip();
+    g.drawImage(art, -d / 2, -d / 2, d, d);
+    g.restore();
+  }
+  const px = g.getImageData(0, 0, w, h);
+  const p = px.data;
+  for (let i = 0; i < p.length; i += 4) { // saturate(1.6)
+    const l = 0.2126 * p[i] + 0.7152 * p[i + 1] + 0.0722 * p[i + 2];
+    for (let ch = 0; ch < 3; ch++) p[i + ch] = l + (p[i + ch] - l) * 1.6;
+  }
+  for (let i = 0; i < 3; i++) boxBlur(p, w, h, blur);
+  g.putImageData(px, 0, 0);
+  return c;
+}
+
+/** Grow a small canvas to w×h in doubling steps, so the smoothing stays soft and even. */
+function grow(src, w, h) {
+  while (src.width < w || src.height < h) {
     const next = document.createElement("canvas");
     next.width = Math.min(src.width * 2, w); next.height = Math.min(src.height * 2, h);
-    g = next.getContext("2d");
+    const g = next.getContext("2d");
     g.imageSmoothingQuality = "high";
     g.drawImage(src, 0, 0, next.width, next.height);
     src = next;
@@ -124,30 +197,28 @@ function blurredArt(img, sx, sy, side, w, h) {
   return src;
 }
 
-// The Apple logo (24×24 box, ~18.6 wide), drawn as a path so it looks the same on every device.
-const APPLE = "M12.152 6.896c-.948 0-2.415-1.078-3.96-1.04-2.04.027-3.91 1.183-4.961 3.014-2.117 3.675-.546 9.103 1.519 12.09 1.013 1.454 2.208 3.09 3.792 3.039 1.52-.065 2.09-.987 3.935-.987 1.831 0 2.35.987 3.96.948 1.637-.026 2.676-1.48 3.676-2.948 1.156-1.688 1.636-3.325 1.662-3.415-.039-.013-3.182-1.221-3.22-4.857-.026-3.04 2.48-4.494 2.597-4.559-1.429-2.09-3.623-2.324-4.39-2.376-2-.156-3.675 1.09-4.61 1.09zM15.53 3.83c.843-1.012 1.4-2.427 1.245-3.83-1.207.052-2.662.805-3.532 1.818-.78.896-1.454 2.338-1.273 3.714 1.338.104 2.715-.688 3.559-1.701";
+// " music", built from the logo and wordmark pictures: white on transparent, at 2× the size it
+// has on the card, its baseline (the logo's bottom) 68px from the top.
+const MARK = new URL("./icons/music-mark.png", import.meta.url).href;
 
-/** " music": the Apple logo then a bold lowercase "music", left edge at x, sitting on `baseline`. */
-function musicMark(g, x, baseline, colour) {
-  const h = 31, k = h / 24; // logo height, a touch taller than the x-height
+/** The mark in one colour, left edge at x, sitting on `baseline`. */
+function drawMark(g, mark, x, baseline, colour) {
+  const t = document.createElement("canvas");
+  t.width = mark.naturalWidth; t.height = mark.naturalHeight;
+  const tg = t.getContext("2d");
+  tg.drawImage(mark, 0, 0);
+  tg.globalCompositeOperation = "source-in";
+  tg.fillStyle = colour;
+  tg.fillRect(0, 0, t.width, t.height);
   g.save();
-  g.fillStyle = colour;
-  g.translate(x - 2.4 * k, baseline - h + 1);
-  g.scale(k, k);
-  g.fill(new Path2D(APPLE));
-  g.restore();
-  g.save();
-  g.fillStyle = colour;
-  g.font = `700 51px ${FONT}`;
-  g.textBaseline = "alphabetic";
-  if ("letterSpacing" in g) g.letterSpacing = "-1px";
-  g.fillText("music", x + (21 - 2.4) * k + 9, baseline); // logo width + a gap
+  g.imageSmoothingQuality = "high";
+  g.drawImage(t, x, baseline - 68 / 2, t.width / 2, t.height / 2);
   g.restore();
 }
 
 /** Draw the story picture. Resolves to a JPEG Blob. */
 export async function storyImage({ title, artist, art }) {
-  const img = await load(art);
+  const [img, mark] = await Promise.all([load(art), load(MARK)]);
   await document.fonts?.ready;
   const c = document.createElement("canvas");
   c.width = W; c.height = H;
@@ -155,27 +226,18 @@ export async function storyImage({ title, artist, art }) {
   const side = Math.min(img.naturalWidth, img.naturalHeight);
   const sx = (img.naturalWidth - side) / 2, sy = (img.naturalHeight - side) / 2;
 
-  // background: the artwork, very blurred, softened towards its average colour and dimmed,
-  // a little darker towards the bottom
-  const blur = blurredArt(img, sx, sy, side, W, H);
-  g.drawImage(blur, 0, 0, W, H);
-  const avg = document.createElement("canvas");
-  avg.width = avg.height = 1;
-  const ag = avg.getContext("2d");
-  ag.imageSmoothingQuality = "high";
-  ag.drawImage(img, sx, sy, side, side, 0, 0, 1, 1);
-  g.globalAlpha = .5;
-  g.drawImage(avg, 0, 0, W, H);
-  g.globalAlpha = 1;
+  // background: the swirl, dimmed more towards the bottom
+  g.drawImage(grow(swirl(shrink(img, sx, sy, side, 64)), W, H), 0, 0, W, H);
   const dim = g.createLinearGradient(0, 0, 0, H);
-  dim.addColorStop(0, "rgba(0, 0, 0, .15)");
-  dim.addColorStop(1, "rgba(0, 0, 0, .55)");
+  dim.addColorStop(0, `rgba(0, 0, 0, ${DIM[0]})`);
+  dim.addColorStop(1, `rgba(0, 0, 0, ${DIM[1]})`);
   g.fillStyle = dim;
   g.fillRect(0, 0, W, H);
 
-  // the card
+  // the card; sizes measured off Apple Music's own story card
   const cw = 724, pad = 46, aw = cw - pad * 2;
-  const ch = pad + aw + 44 + 58 + 56 + 26 + 46 + pad - 6;
+  const titleY = pad + aw + 82, artistY = titleY + 71, markY = artistY + 67; // baselines
+  const ch = markY + 46;
   const cx = (W - cw) / 2, cy = Math.round((H - ch) / 2);
   g.save();
   g.shadowColor = "rgba(0, 0, 0, .3)"; g.shadowBlur = 60; g.shadowOffsetY = 18;
@@ -199,17 +261,14 @@ export async function storyImage({ title, artist, art }) {
   g.restore();
 
   // title, artist, the mark
-  const tx = ax;
-  let y = ay + aw + 44;
-  g.textBaseline = "top";
+  const fit = (s) => fitText(s, aw, (t) => g.measureText(t).width);
+  g.textBaseline = "alphabetic";
   g.fillStyle = "#000";
   g.font = `700 50px ${FONT}`;
-  g.fillText(fitText(title, aw, (s) => g.measureText(s).width), tx, y);
-  y += 73;
-  g.fillStyle = "#000";
-  g.font = `400 46px ${FONT}`;
-  g.fillText(fitText(artist, aw, (s) => g.measureText(s).width), tx, y);
-  musicMark(g, tx, y + 107, "#bbbbbe");
+  g.fillText(fit(title), ax, cy + titleY);
+  g.font = `400 50px ${FONT}`;
+  g.fillText(fit(artist), ax, cy + artistY);
+  drawMark(g, mark, ax, cy + markY, "#bbbbbd");
 
   return new Promise((resolve, reject) =>
     c.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/jpeg", 0.92));
