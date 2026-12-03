@@ -117,8 +117,20 @@ function artColours(img, sx, sy, side) {
 }
 const rgb = (c, k) => `rgb(${c.map((v) => Math.round(v * k)).join(", ")})`;
 
-// our mark: a pair of beamed notes, drawn in grey like a wordmark's glyph
-const NOTE = "M9 19a3 3 0 1 1-3-3c.7 0 1.4.2 2 .6V5.6c0-.5.3-.9.8-1l10-2.4c.6-.1 1.2.3 1.2 1V17a3 3 0 1 1-3-3c.7 0 1.4.2 2 .6V7.5l-9 2.1V19Z";
+/** The red-apple emoji as a flat silhouette in one colour, `size` px square. */
+function appleGlyph(size, colour) {
+  const c = document.createElement("canvas");
+  c.width = c.height = size;
+  const g = c.getContext("2d");
+  g.font = `${Math.round(size * 0.86)}px "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif`;
+  g.textAlign = "center";
+  g.textBaseline = "middle";
+  g.fillText("\u{1F34E}", size / 2, size / 2 + size * 0.04);
+  g.globalCompositeOperation = "source-in"; // keep the emoji's shape, paint it flat
+  g.fillStyle = colour;
+  g.fillRect(0, 0, size, size);
+  return c;
+}
 
 /** Draw the story picture. Resolves to a JPEG Blob. */
 export async function storyImage({ title, artist, art }) {
@@ -176,12 +188,7 @@ export async function storyImage({ title, artist, art }) {
   g.fillText(fitText(artist, aw, (s) => g.measureText(s).width), tx, y);
   y += 56 + 26;
   const grey = "#b4b4b8";
-  g.save();
-  g.translate(tx, y + 1);
-  g.scale(38 / 24, 38 / 24);
-  g.fillStyle = grey;
-  g.fill(new Path2D(NOTE));
-  g.restore();
+  g.drawImage(appleGlyph(42, grey), tx - 2, y - 3);
   g.fillStyle = grey;
   g.font = `700 38px ${FONT}`;
   g.fillText("มิกซ์ต่อ", tx + 46, y);

@@ -1,13 +1,13 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=23";
-import { Queue } from "./queue.js?v=23";
-import { Player } from "./player.js?v=23";
-import { Slider } from "./slider.js?v=23";
-import { Sheet } from "./sheet.js?v=23";
-import { storyImage, catalogSong, songTitle, artistName } from "./share.js?v=23";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=24";
+import { Queue } from "./queue.js?v=24";
+import { Player } from "./player.js?v=24";
+import { Slider } from "./slider.js?v=24";
+import { Sheet } from "./sheet.js?v=24";
+import { storyImage, catalogSong, songTitle, artistName } from "./share.js?v=24";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=23");
+  const { installDebug } = await import("./debug.js?v=24");
   installDebug(() => player);
 }
 
