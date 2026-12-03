@@ -1,7 +1,9 @@
 // iOS-style bottom sheets on <dialog>: slide up, follow the finger when swiped down, and close
 // when pulled far or flicked; otherwise spring back. Tapping the dimmed area or Esc closes too.
 
-const EASE = "cubic-bezier(.32, .72, 0, 1)"; // iOS sheet curve
+const EASE = "cubic-bezier(.32, .72, 0, 1)"; // iOS sheet curve: for springing back under the finger
+// opening/closing from a tap: eases in instead of jumping, then settles slowly
+const GLIDE = "cubic-bezier(.4, 0, .1, 1)";
 const CLOSE_DIST = 0.28; // fraction of the sheet's height
 const FLICK = 0.6; // px per ms
 
@@ -34,10 +36,10 @@ export class Sheet {
     this.closing = false;
     this.d.showModal();
     this.d.getAnimations().forEach((a) => a.cancel());
-    this.d.animate([{ transform: "translateY(100%)" }, { transform: "translateY(0)" }], { duration: 480, easing: EASE });
+    this.d.animate([{ transform: "translateY(100%)" }, { transform: "translateY(0)" }], { duration: 640, easing: GLIDE });
     const s = getScrim();
     s.classList.add("is-on");
-    s.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, easing: "ease-out" });
+    s.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 520, easing: "ease-in-out" });
   }
 
   async close(fromY = 0, velocity = 0) {
@@ -46,11 +48,11 @@ export class Sheet {
     const h = this.d.getBoundingClientRect().height || 400;
     // a flick finishes at the finger's speed, a tap-to-close takes the normal time
     const left = h - fromY;
-    const duration = velocity > 0 ? Math.max(160, Math.min(380, left / velocity)) : 340;
+    const duration = velocity > 0 ? Math.max(160, Math.min(380, left / velocity)) : 500;
     const s = getScrim();
-    s.animate([{ opacity: getComputedStyle(s).opacity }, { opacity: 0 }], { duration, easing: "ease-out", fill: "forwards" });
+    s.animate([{ opacity: getComputedStyle(s).opacity }, { opacity: 0 }], { duration, easing: "ease-in-out", fill: "forwards" });
     await this.d.animate([{ transform: `translateY(${fromY}px)` }, { transform: "translateY(100%)" }],
-                         { duration, easing: velocity > 0 ? "cubic-bezier(.2, .6, .35, 1)" : EASE, fill: "forwards" }).finished;
+                         { duration, easing: velocity > 0 ? "cubic-bezier(.2, .6, .35, 1)" : GLIDE, fill: "forwards" }).finished;
     this.d.close();
     this.d.style.transform = "";
     this.d.getAnimations().forEach((a) => a.cancel());

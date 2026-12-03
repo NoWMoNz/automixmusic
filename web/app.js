@@ -1,12 +1,13 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=21";
-import { Queue } from "./queue.js?v=21";
-import { Player } from "./player.js?v=21";
-import { Slider } from "./slider.js?v=21";
-import { Sheet } from "./sheet.js?v=21";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=22";
+import { Queue } from "./queue.js?v=22";
+import { Player } from "./player.js?v=22";
+import { Slider } from "./slider.js?v=22";
+import { Sheet } from "./sheet.js?v=22";
+import { storyImage } from "./share.js?v=22";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=21");
+  const { installDebug } = await import("./debug.js?v=22");
   installDebug(() => player);
 }
 
@@ -35,6 +36,28 @@ const broken = new Set();
 const EASE = "cubic-bezier(.32, .72, 0, 1)"; // iOS's own curve: quick start, long soft landing
 const reduceMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const anim = (el, frames, opts) => (reduceMotion.matches ? null : el.animate(frames, { easing: EASE, ...opts }));
+
+/*
+ * iOS 26 (home-screen app) ends the page well above the screen's bottom edge, so the home
+ * indicator already sits below it, yet env(safe-area-inset-bottom) still reports the full inset.
+ * Padding for it again left a big empty band under the dock. Pad only for what still overlaps.
+ */
+function fitBottomInset() {
+  const root = document.documentElement;
+  const portrait = innerHeight > innerWidth;
+  if (!navigator.standalone || !portrait) { root.style.removeProperty("--sab"); return; }
+  const probe = document.createElement("div");
+  probe.style.cssText = "position:fixed;top:0;left:0;width:0;visibility:hidden;pointer-events:none;"
+    + "height:100dvh;padding-bottom:env(safe-area-inset-bottom);box-sizing:content-box";
+  document.body.append(probe);
+  const inset = parseFloat(getComputedStyle(probe).paddingBottom) || 0;
+  const pageHeight = probe.clientHeight - inset;
+  probe.remove();
+  const below = Math.max(0, screen.height - pageHeight); // screen strip under the page
+  root.style.setProperty("--sab", `${Math.max(0, inset - below)}px`);
+}
+fitBottomInset();
+addEventListener("resize", fitBottomInset);
 
 // ---------- helpers ----------
 function fmt(sec) {
@@ -246,6 +269,52 @@ function prepareLockArt(track) {
   });
 }
 
+// ---------- share to Instagram Stories ----------
+// iOS only opens the share sheet straight from a tap, so the picture is drawn ahead of time.
+let story = null; // { track, promise, blob }
+let storyTimer;
+function prepareStory(track) {
+  if (story?.track === track) return story.promise;
+  const entry = { track, blob: null };
+  entry.promise = hiResArt(track)
+    .then((art) => storyImage({ title: track.title, channel: track.channel, art, icon: "icons/icon-192.png?v=3" }))
+    .then((blob) => (entry.blob = blob));
+  entry.promise.catch(() => { if (story === entry) story = null; }); // try again on the next tap
+  story = entry;
+  return entry.promise;
+}
+
+function sendStory(blob) {
+  const file = new File([blob], "mixtor-story.jpg", { type: "image/jpeg" });
+  if (navigator.canShare?.({ files: [file] })) {
+    return navigator.share({ files: [file] }).catch((e) => {
+      if (e.name === "AbortError") return; // closed the share sheet
+      toast(e.name === "NotAllowedError" ? "ภาพพร้อมแล้ว แตะแชร์อีกครั้ง" : "แชร์ไม่สำเร็จ ลองใหม่อีกครั้ง");
+    });
+  }
+  // no file sharing (desktop): save the picture instead
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(file);
+  a.download = file.name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+async function shareStory() {
+  const track = player?.queue.current();
+  if (!track) return;
+  if (story?.track === track && story.blob) return sendStory(story.blob); // still inside the tap
+  const btn = $("share");
+  btn.classList.add("is-loading");
+  try {
+    sendStory(await prepareStory(track));
+  } catch {
+    toast("สร้างภาพสำหรับแชร์ไม่ได้ ลองใหม่อีกครั้ง");
+  } finally {
+    btn.classList.remove("is-loading");
+  }
+}
+
 // ---------- rendering ----------
 function renderNow(track) {
   const title = track ? track.title : "ยังไม่มีเพลง";
@@ -255,7 +324,10 @@ function renderNow(track) {
   $("title").textContent = title;
   $("channel").textContent = track ? track.channel : "เปิดเพลย์ลิสต์ YouTube เพื่อเริ่มฟัง";
   document.title = track ? `${track.title} — มิกซ์ต่อ` : "มิกซ์ต่อ";
+  $("share").disabled = !track;
+  clearTimeout(storyTimer);
   if (!track) { showArt(""); return; }
+  storyTimer = setTimeout(() => prepareStory(track), 2500); // after the change has settled
   showArt(track.art || track.thumbnail);
   hiResArt(track).then((url) => {
     track.art = url; // the lock screen picks this up too
@@ -416,6 +488,7 @@ function frame() {
 requestAnimationFrame(frame);
 
 // ---------- Up Next: the artwork flies into the small cover (and back) ----------
+const GLIDE = "cubic-bezier(.4, 0, .1, 1)"; // eases in instead of jumping, then settles slowly
 function toggleQueue() {
   const app = $("app");
   const opening = !app.classList.contains("queue-open");
@@ -434,12 +507,15 @@ function toggleQueue() {
   const dy = from.top + from.height / 2 - (to.top + to.height / 2);
   const end = k === 1 ? "none" : `scale(${k})`;
   target.animate([{ transform: `translate(${dx}px, ${dy}px) scale(${(from.width / to.width) * k})` }, { transform: end }],
-                 { duration: 520, easing: EASE });
+                 { duration: 680, easing: GLIDE });
   const textTo = $("nowText").getBoundingClientRect();
   $("nowText").animate([{ transform: `translate(${textFrom.left - textTo.left}px, ${textFrom.top - textTo.top}px)` },
-                        { transform: "none" }], { duration: 520, easing: EASE });
-  const list = opening ? $("queue") : null;
-  if (list) list.animate([{ opacity: 0, transform: "translateY(30px)" }, { opacity: 1, transform: "none" }], { duration: 480, easing: EASE });
+                        { transform: "none" }], { duration: 680, easing: GLIDE });
+  // the list rises in a beat after the cover starts moving; on the way back the big cover fades up
+  const list = opening ? $("queue") : $("cover");
+  list.animate(opening ? [{ opacity: 0, transform: "translateY(24px)" }, { opacity: 1, transform: "none" }]
+                       : [{ opacity: .4 }, { opacity: 1 }],
+               { duration: 600, delay: opening ? 80 : 0, easing: GLIDE, fill: "backwards" });
 }
 
 // ---------- controls ----------
@@ -499,6 +575,7 @@ function wireControls() {
 
   // Up Next (phone): the list replaces the artwork
   $("toggleQueue").addEventListener("click", toggleQueue);
+  $("share").addEventListener("click", shareStory);
   $("shuffle").setAttribute("aria-pressed", String(state.shuffle));
   $("shuffle").addEventListener("click", () => {
     state.shuffle = !state.shuffle;
