@@ -1,13 +1,13 @@
 // "?v=" busts GitHub Pages' 10-minute cache so phones get fixes right away; bump with each release.
-import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=22";
-import { Queue } from "./queue.js?v=22";
-import { Player } from "./player.js?v=22";
-import { Slider } from "./slider.js?v=22";
-import { Sheet } from "./sheet.js?v=22";
-import { storyImage } from "./share.js?v=22";
+import { parseShareHash, discoverServer, checkHealth, createApi, ServerOffline } from "./api.js?v=23";
+import { Queue } from "./queue.js?v=23";
+import { Player } from "./player.js?v=23";
+import { Slider } from "./slider.js?v=23";
+import { Sheet } from "./sheet.js?v=23";
+import { storyImage, catalogSong, songTitle, artistName } from "./share.js?v=23";
 
 if (new URLSearchParams(location.hash.slice(1)).get("debug") === "1") {
-  const { installDebug } = await import("./debug.js?v=22");
+  const { installDebug } = await import("./debug.js?v=23");
   installDebug(() => player);
 }
 
@@ -276,8 +276,13 @@ let storyTimer;
 function prepareStory(track) {
   if (story?.track === track) return story.promise;
   const entry = { track, blob: null };
-  entry.promise = hiResArt(track)
-    .then((art) => storyImage({ title: track.title, channel: track.channel, art, icon: "icons/icon-192.png?v=3" }))
+  // the catalogue's title, artist and cover when it surely has the song; else YouTube's
+  entry.promise = Promise.all([catalogSong(track), hiResArt(track)])
+    .then(([song, ytArt]) => {
+      const yt = { title: songTitle(track.title, track.channel), artist: artistName(track.channel), art: ytArt };
+      if (!song) return storyImage(yt);
+      return storyImage(song).catch(() => storyImage({ ...song, art: ytArt })); // cover failed to load
+    })
     .then((blob) => (entry.blob = blob));
   entry.promise.catch(() => { if (story === entry) story = null; }); // try again on the next tap
   story = entry;

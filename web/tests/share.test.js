@@ -27,3 +27,28 @@ test("fitText never splits a Thai character cluster into broken code units", () 
   assert.ok(width(out) <= 60);
   assert.ok(!out.includes("�"));
 });
+
+import { songTitle, pickMatch } from "../share.js";
+
+test("songTitle pulls the song out of YouTube video titles", () => {
+  assert.equal(songTitle("Baller", "S3XSK1"), "Baller");
+  assert.equal(songTitle("DIAMOND MQT - W.R.U (feat. Saran, SPRITE) [Official MV]", "DIAMOND MQT"), "W.R.U (feat. Saran, SPRITE)");
+  assert.equal(songTitle("Housewife - Tate McRae (Official Video)", "Tate McRae"), "Housewife");
+  assert.equal(songTitle("Pretty girls 【Official Lyric Video】", "Rachel Chinouriri"), "Pretty girls");
+  assert.equal(songTitle("Song Name | Official MV", "Someone"), "Song Name");
+  assert.equal(songTitle("Love Song (Acoustic)", "X"), "Love Song (Acoustic)"); // a version stays
+});
+
+const R = (trackName, artistName) => ({ kind: "song", trackName, artistName });
+
+test("pickMatch takes the result whose title is the song", () => {
+  const hits = [R("Ballerina", "Other"), R("Baller", "Sexski")];
+  assert.equal(pickMatch(hits, "Baller", "S3XSK1")?.artistName, "Sexski");
+  assert.equal(pickMatch([R("W.R.U (feat. Saran & SPRITE)", "DIAMOND MQT")], "W.R.U (feat. Saran, SPRITE)", "DIAMOND MQT")?.artistName, "DIAMOND MQT");
+});
+
+test("pickMatch refuses a different song or, when asked, a different artist", () => {
+  assert.equal(pickMatch([R("Cold Fire", "YOUNGOHM")], "W.R.U", "DIAMOND MQT"), null);
+  assert.equal(pickMatch([R("W.R.U (KYU REMIX)", "K-Yu")], "W.R.U", "DIAMOND MQT", true), null);
+  assert.equal(pickMatch([R("Baller", "Someone Else")], "Baller", "S3XSK1", true), null);
+});

@@ -1,7 +1,10 @@
-// Share the playing song as a 1080×1920 Instagram-story picture: the artwork blurred across the
-// background, and a white card with the square artwork, the title, the artist and our name.
+// Share the playing song as a 1080×1920 Instagram-story picture: a soft gradient from the
+// artwork's colours, and a white card with the square artwork, the title, the artist and our name.
 // Web pages can't use Instagram's sticker hand-off (native apps only), so the card is drawn into
 // the picture and sent through the system share sheet, where Instagram → Stories picks it up.
+//
+// YouTube names are often "ArtistVEVO" / "S3XSK1" and the art is a video frame, so the song is
+// looked up in the iTunes catalogue first for its official title, artist and square cover.
 
 const W = 1080, H = 1920;
 const FONT = '-apple-system, BlinkMacSystemFont, "Anuphan", "Noto Sans Thai", system-ui, sans-serif';
@@ -9,6 +12,70 @@ const FONT = '-apple-system, BlinkMacSystemFont, "Anuphan", "Noto Sans Thai", sy
 /** YouTube channel names → artist names: "Artist - Topic", "ArtistVEVO". */
 export function artistName(channel = "") {
   return channel.replace(/\s*-\s*Topic$/i, "").replace(/\s*VEVO$/, "").trim() || channel;
+}
+
+const norm = (s = "") => s.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+const dropFeat = (s = "") => s.replace(/\s*[([](?:feat|ft|with)\b[^)\]]*[)\]]/gi, "").replace(/\s+(?:feat|ft)\.?\s.*$/i, "");
+const NOISE = /official|music\s*video|\bm\/?v\b|lyric|audio|visuali[sz]er|video|teaser|\b4k\b|\bhd\b|prod\.?/i;
+
+/** The song's own name out of a YouTube video title like "Artist - Song (Official MV)". */
+export function songTitle(title = "", channel = "") {
+  let t = title
+    .replace(/【[^】]*】|「[^」]*」/g, " ")
+    .replace(/[([][^)\]]*[)\]]/g, (m) => (NOISE.test(m) ? " " : m))
+    .split(/\s[|｜]\s/)[0];
+  const parts = t.split(/\s[-–—]\s/);
+  if (parts.length === 2) {
+    const a = norm(artistName(channel));
+    const [p0, p1] = parts.map(norm);
+    t = a && (p1.includes(a) || a.includes(p1)) && !(p0.includes(a) || a.includes(p0)) ? parts[0] : parts[1];
+  }
+  return t.replace(/\s+/g, " ").trim() || title;
+}
+
+/** The catalogue result that is this song, or null. `strictArtist` when the search didn't use the artist. */
+export function pickMatch(results, title, artist, strictArtist = false) {
+  const want = norm(dropFeat(title));
+  if (want.length < 2) return null;
+  const a = norm(artist);
+  return results.find((r) => {
+    if (r.kind !== "song") return false;
+    // the exact name only: "Baller" must not take "Ballerina", nor "W.R.U" a remix of it
+    if (norm(dropFeat(r.trackName)) !== want) return false;
+    if (!strictArtist) return true;
+    const ra = norm(r.artistName);
+    return !!a && !!ra && (ra.includes(a) || a.includes(ra));
+  }) ?? null;
+}
+
+function storeCountry() {
+  const region = (navigator.language || "").split("-")[1];
+  return /^[A-Za-z]{2}$/.test(region || "") ? region.toLowerCase() : "us";
+}
+
+async function search(term, limit) {
+  const url = `https://itunes.apple.com/search?entity=song&limit=${limit}&country=${storeCountry()}&term=${encodeURIComponent(term)}`;
+  const res = await fetch(url, { signal: AbortSignal.timeout?.(5000) });
+  if (!res.ok) throw new Error(`iTunes ${res.status}`);
+  return (await res.json()).results || [];
+}
+
+/** Official { title, artist, art } for a YouTube track, or null when the catalogue has no sure match. */
+export async function catalogSong(track) {
+  const title = songTitle(track.title, track.channel);
+  const artist = artistName(track.channel);
+  try {
+    let hit = pickMatch(await search(`${title} ${artist}`, 5), title, artist);
+    if (!hit) hit = pickMatch(await search(title, 15), title, artist, true);
+    if (!hit) return null;
+    return {
+      title: hit.trackName,
+      artist: hit.artistName,
+      art: hit.artworkUrl100?.replace(/\/\d+x\d+bb\.(jpg|png)$/, "/1000x1000bb.jpg"),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /** Cut text to fit `max` pixels, ending with "…" when it was cut. */
@@ -26,7 +93,7 @@ export function fitText(text, max, measure) {
 function load(src) {
   return new Promise((resolve, reject) => {
     const img = new Image();
-    img.crossOrigin = "anonymous"; // i.ytimg.com allows it; without it the canvas can't be exported
+    img.crossOrigin = "anonymous"; // i.ytimg.com and mzstatic allow it; needed to export the canvas
     img.onload = () => resolve(img);
     img.onerror = reject;
     img.src = src;
@@ -38,9 +105,24 @@ function roundRect(g, x, y, w, h, r) {
   g.roundRect ? g.roundRect(x, y, w, h, r) : g.rect(x, y, w, h);
 }
 
+/** Average colour of the art's top and bottom halves. */
+function artColours(img, sx, sy, side) {
+  const c = document.createElement("canvas");
+  c.width = 1; c.height = 2;
+  const g = c.getContext("2d");
+  g.imageSmoothingQuality = "high";
+  g.drawImage(img, sx, sy, side, side, 0, 0, 1, 2);
+  const d = g.getImageData(0, 0, 1, 2).data;
+  return [[d[0], d[1], d[2]], [d[4], d[5], d[6]]];
+}
+const rgb = (c, k) => `rgb(${c.map((v) => Math.round(v * k)).join(", ")})`;
+
+// our mark: a pair of beamed notes, drawn in grey like a wordmark's glyph
+const NOTE = "M9 19a3 3 0 1 1-3-3c.7 0 1.4.2 2 .6V5.6c0-.5.3-.9.8-1l10-2.4c.6-.1 1.2.3 1.2 1V17a3 3 0 1 1-3-3c.7 0 1.4.2 2 .6V7.5l-9 2.1V19Z";
+
 /** Draw the story picture. Resolves to a JPEG Blob. */
-export async function storyImage({ title, channel, art, icon }) {
-  const [img, mark] = await Promise.all([load(art), icon ? load(icon).catch(() => null) : null]);
+export async function storyImage({ title, artist, art }) {
+  const img = await load(art);
   await document.fonts?.ready;
   const c = document.createElement("canvas");
   c.width = W; c.height = H;
@@ -48,31 +130,20 @@ export async function storyImage({ title, channel, art, icon }) {
   const side = Math.min(img.naturalWidth, img.naturalHeight);
   const sx = (img.naturalWidth - side) / 2, sy = (img.naturalHeight - side) / 2;
 
-  // background: the art squeezed to a few pixels, then stretched, is a soft blur on every browser
-  const tiny = document.createElement("canvas");
-  tiny.width = 18; tiny.height = 32;
-  const tg = tiny.getContext("2d");
-  tg.imageSmoothingQuality = "high";
-  tg.drawImage(img, sx, sy, side, side, -6, 0, 30, 32);
-  g.imageSmoothingQuality = "high";
-  g.filter = "blur(50px) saturate(1.4)"; // smooths the stretch's facets where canvas filters exist
-  g.drawImage(tiny, -150, -150, W + 300, H + 300); // oversized so the blur doesn't fade the edges
-  g.filter = "none";
-  g.fillStyle = "rgba(10, 10, 14, .55)";
-  g.fillRect(0, 0, W, H);
-  const shade = g.createLinearGradient(0, 0, 0, H);
-  shade.addColorStop(0, "rgba(0, 0, 0, .25)");
-  shade.addColorStop(.5, "rgba(0, 0, 0, 0)");
-  shade.addColorStop(1, "rgba(0, 0, 0, .35)");
-  g.fillStyle = shade;
+  // background: a smooth top-to-bottom gradient of the art's colours, darker towards the bottom
+  const [top, bottom] = artColours(img, sx, sy, side);
+  const bg = g.createLinearGradient(0, 0, 0, H);
+  bg.addColorStop(0, rgb(top, .78));
+  bg.addColorStop(1, rgb(bottom, .3));
+  g.fillStyle = bg;
   g.fillRect(0, 0, W, H);
 
   // the card
   const cw = 724, pad = 46, aw = cw - pad * 2;
   const ch = pad + aw + 44 + 58 + 56 + 26 + 46 + pad - 6;
-  const cx = (W - cw) / 2, cy = Math.round((H - ch) / 2 - 40);
+  const cx = (W - cw) / 2, cy = Math.round((H - ch) / 2);
   g.save();
-  g.shadowColor = "rgba(0, 0, 0, .35)"; g.shadowBlur = 60; g.shadowOffsetY = 18;
+  g.shadowColor = "rgba(0, 0, 0, .3)"; g.shadowBlur = 60; g.shadowOffsetY = 18;
   g.fillStyle = "#fff";
   roundRect(g, cx, cy, cw, ch, 28);
   g.fill();
@@ -96,27 +167,24 @@ export async function storyImage({ title, channel, art, icon }) {
   const tx = ax;
   let y = ay + aw + 44;
   g.textBaseline = "top";
-  g.fillStyle = "#111";
+  g.fillStyle = "#000";
   g.font = `700 50px ${FONT}`;
   g.fillText(fitText(title, aw, (s) => g.measureText(s).width), tx, y);
   y += 58;
-  g.fillStyle = "#1c1c1e";
+  g.fillStyle = "#000";
   g.font = `400 46px ${FONT}`;
-  g.fillText(fitText(artistName(channel), aw, (s) => g.measureText(s).width), tx, y);
+  g.fillText(fitText(artist, aw, (s) => g.measureText(s).width), tx, y);
   y += 56 + 26;
-  let bx = tx;
-  if (mark) {
-    g.save();
-    g.globalAlpha = .9;
-    roundRect(g, bx, y - 2, 42, 42, 10);
-    g.clip();
-    g.drawImage(mark, bx, y - 2, 42, 42);
-    g.restore();
-    bx += 54;
-  }
-  g.fillStyle = "#a1a1a6";
-  g.font = `600 36px ${FONT}`;
-  g.fillText("มิกซ์ต่อ", bx, y + 1);
+  const grey = "#b4b4b8";
+  g.save();
+  g.translate(tx, y + 1);
+  g.scale(38 / 24, 38 / 24);
+  g.fillStyle = grey;
+  g.fill(new Path2D(NOTE));
+  g.restore();
+  g.fillStyle = grey;
+  g.font = `700 38px ${FONT}`;
+  g.fillText("มิกซ์ต่อ", tx + 46, y);
 
   return new Promise((resolve, reject) =>
     c.toBlob((b) => (b ? resolve(b) : reject(new Error("toBlob failed"))), "image/jpeg", 0.92));
